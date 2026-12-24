@@ -35,6 +35,7 @@ const ui = {
   sel: null, form: {}, err: null, pick: new Set(), toDeck: false,
   tab: 'log', logFilter: 'all', chatTo: [], chatView: 'all', unread: {},
   modal: null, editingRules: false, shellBuilt: false, retry: 0,
+  mtab: null, seenPrompt: null, handScroll: 0, panelScroll: 0, // phone layout: open pane, last prompt seen in the Hand pane, scroll positions
 };
 const now = () => Date.now() + ui.offset;
 const me = () => (ui.view && ui.seat != null ? ui.view.players[ui.seat] : null);
@@ -56,6 +57,15 @@ function fmt(text) {
     .replace(/\[\[c:(\w+)\]\]/g, (_, k) => `<span class="tok-c t-${cardType(k)}" title="${esc(cardText(k, gameMode()))}">${esc(cardName(k))}</span>`)
     .replace(/\[\[r:(\w+)\]\]/g, (_, r) => `<span class="tok-r" title="${esc(roleInfo(r, gameMode())?.text || '')}">${esc(r)}</span>`);
 }
+
+const ICON = {
+  link: '<path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5"/>',
+  table: '<ellipse cx="12" cy="12" rx="9" ry="6"/><path d="M3 12v2c0 3.3 4 6 9 6s9-2.7 9-6v-2"/>',
+  hand: '<rect x="8" y="4" width="9" height="14" rx="1.5" transform="rotate(10 12 11)"/><path d="M7.5 6.5 5 7.3a1.5 1.5 0 0 0-1 1.9l3 9.3"/>',
+  chat: '<path d="M4 5h16v11H10l-4 4v-4H4z"/>',
+  log: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+};
+const icon = (k) => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
 
 function cardHTML(key, { id, sel, dim, mark, hint, big, button = true, extra = '' } = {}) {
   const def = CARDS[key];
@@ -156,7 +166,7 @@ function onMessage(m) {
       if (m.log.length) ui.log.push(...m.log);
       if (m.chat.length) {
         ui.chat.push(...m.chat);
-        for (const c of m.chat) if (c.from !== ui.seat && !(ui.tab === 'chat' && chatVisible(c))) ui.unread[chatKey(c.rec)] = (ui.unread[chatKey(c.rec)] || 0) + 1;
+        for (const c of m.chat) if (c.from !== ui.seat && !(chatOpen() && chatVisible(c))) ui.unread[chatKey(c.rec)] = (ui.unread[chatKey(c.rec)] || 0) + 1;
       }
       const newPrompt = ui.view && ui.view.prompts[0] && ui.view.prompts[0].id;
       if (newPrompt !== prevPrompt) { ui.err = null; ui.pick = new Set(); ui.toDeck = false; if (ui.view?.prompts[0]?.type !== 'turn') ui.form = {}; }
@@ -251,13 +261,13 @@ function renderTop() {
   el.innerHTML = `
     <a class="wordmark" href="/">${glyph('crown')}CROWN</a>
     <span class="roomcode">ROOM <b>${esc(ui.code)}</b></span>
-    <button class="btn sm ghost" id="copylink" type="button">Copy invite link</button>
+    <button class="btn sm ghost" id="copylink" type="button" aria-label="Copy invite link"><span class="wide">Copy invite link</span>${icon('link')}</button>
     <span class="spacer"></span>
     ${rejoin}
-    ${seatName ? `<span class="conn">Playing as <b style="color:${pc(ui.seat)}">${esc(seatName)}</b></span>` : `<span class="conn">${ui.room && ui.room.phase !== 'lobby' ? 'Spectating' : ''}</span>`}
-    <span class="conn"><span class="dot ${ui.connected ? 'on' : ''}"></span>${ui.connected ? 'Connected' : 'Reconnecting'}</span>
-    <button class="btn sm" id="btn-rules" type="button">Rulebook</button>
-    <button class="btn sm" id="btn-notes" type="button">Notepad${ui.notes.length ? ` (${ui.notes.length})` : ''}</button>`;
+    ${seatName ? `<span class="conn who"><span class="wide">Playing as </span><b style="color:${pc(ui.seat)}">${esc(seatName)}</b></span>` : `<span class="conn">${ui.room && ui.room.phase !== 'lobby' ? 'Spectating' : ''}</span>`}
+    <span class="conn"><span class="dot ${ui.connected ? 'on' : ''}"></span><span class="${ui.connected ? 'wide' : ''}">${ui.connected ? 'Connected' : 'Reconnecting'}</span></span>
+    <button class="btn sm" id="btn-rules" type="button"><span class="wide">Rulebook</span><span class="narrow">Rules</span></button>
+    <button class="btn sm" id="btn-notes" type="button"><span class="wide">Notepad${ui.notes.length ? ` (${ui.notes.length})` : ''}</span><span class="narrow">Notes</span></button>`;
   $('#copylink').onclick = () => { navigator.clipboard?.writeText(`${location.origin}/r/${ui.code}`); toast('Invite link copied.', 'info'); };
   $('#btn-rules').onclick = () => openModal('rules');
   $('#btn-notes').onclick = () => openModal('notes');
@@ -277,11 +287,13 @@ function render(newLog = [], newChat = []) {
   renderPanel();
   if (!fresh) { appendLog(newLog); appendChat(newChat); }
   renderTabs();
+  renderMtabs();
 }
 
 // ---------------------------------------------------------------- lobby
 function renderLobby() {
   ui.shellBuilt = false;
+  ui.mtab = null; delete document.body.dataset.mtab;
   const r = ui.room;
   const mine = ui.seat != null;
   const host = !!ui.isHost;
@@ -378,7 +390,11 @@ function buildGameShell() {
       </div>
       <div class="sidefoot"><button class="btn sm" id="side-rules" type="button">Rulebook</button><button class="btn sm" id="side-notes" type="button">Notepad</button></div>
     </aside>
-  </div>`;
+  </div>
+  <nav class="mtabs" id="mtabs" aria-label="Game sections">${MTABS.map(([k, l]) => `<button type="button" data-mtab="${k}">${icon(k)}<span>${l}</span><span class="badge" hidden></span></button>`).join('')}</nav>`;
+  $('#mtabs').querySelectorAll('button').forEach((b) => { b.onclick = () => setMtab(b.dataset.mtab); });
+  ui.mtab = myPrompt() ? 'hand' : 'table';
+  document.body.dataset.mtab = ui.mtab;
   $('#side-rules').onclick = () => openModal('rules');
   $('#side-notes').onclick = () => openModal('notes');
   $('#chatform').onsubmit = (e) => {
@@ -393,9 +409,44 @@ function buildGameShell() {
   redrawChat();
 }
 
+// Phones show one pane at a time, picked from the bar at the bottom. Wider screens ignore all of this.
+const MTABS = [['table', 'Table'], ['hand', 'Hand'], ['chat', 'Chat'], ['log', 'Log']];
+const phone = window.matchMedia('(max-width: 760px)');
+const myPrompt = () => (ui.view && ui.seat != null && !ui.view.over && ui.view.prompts[0]) || null;
+const chatOpen = () => ui.tab === 'chat' && (!phone.matches || ui.mtab === 'chat');
+function setMtab(tab) {
+  ui.mtab = tab;
+  document.body.dataset.mtab = tab;
+  if (tab === 'chat' || tab === 'log') selectTab(tab);
+  renderMtabs();
+  window.scrollTo(0, 0);
+}
+// A new decision never switches panes, so it can't interrupt typing. It marks the Hand button instead.
+function renderMtabs() {
+  const pr = myPrompt();
+  if (pr && ui.mtab === 'hand' && phone.matches) ui.seenPrompt = pr.id;
+  $('#mtabs').querySelectorAll('button').forEach((b) => {
+    const t = b.dataset.mtab; const on = t === ui.mtab;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    const n = t === 'chat' ? unreadTotal() : 0; const move = t === 'hand' && !!pr;
+    const badge = b.querySelector('.badge');
+    badge.hidden = !n && !move;
+    badge.textContent = move ? 'Your move' : n > 99 ? '99+' : n || '';
+    badge.classList.toggle('new', move && pr.id !== ui.seenPrompt);
+  });
+}
+function selectTab(tab) {
+  ui.tab = tab;
+  if (tab === 'chat') markRead();
+  renderTabs();
+  const box = $(tab === 'chat' ? '#chatlist' : '#log');
+  box.scrollTop = box.scrollHeight;
+}
+
 function renderTabs() {
   $('#tabs').innerHTML = `<button type="button" class="${ui.tab === 'log' ? 'on' : ''}" data-tab="log">Log</button><button type="button" class="${ui.tab === 'chat' ? 'on' : ''}" data-tab="chat">Chat${unreadTotal() ? `<span class="badge">${unreadTotal()}</span>` : ''}</button>`;
-  $('#tabs').querySelectorAll('button').forEach((b) => { b.onclick = () => { ui.tab = b.dataset.tab; if (ui.tab === 'chat') markRead(); renderTabs(); const box = $(ui.tab === 'chat' ? '#chatlist' : '#log'); box.scrollTop = box.scrollHeight; }; });
+  $('#tabs').querySelectorAll('button').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
   $('#tab-log').hidden = ui.tab !== 'log';
   $('#tab-chat').hidden = ui.tab !== 'chat';
   const F = [['all', 'All'], ['private', 'Only me'], ['combat', 'Combat'], ['alliance', isMarket() ? 'Gifts' : 'Alliances'], ['crown', 'Crown & roles']];
@@ -472,6 +523,7 @@ function openThread(key, rec) {
   markRead();
   redrawChat();
   renderTabs();
+  renderMtabs();
 }
 function renderChatControls() {
   if (!$('#threads')) return;
@@ -639,6 +691,8 @@ function renderMine() {
     if (v.legal && v.legal.frenzy.length && !v.legal.frenzy.includes(c.id) && active) dim = true;
     return cardHTML(c.key, { id: c.id, sel, mark, dim, hint: v.legal && v.legal.frenzy.includes(c.id) ? 'Frenzy: must be played' : hint });
   }).join('');
+  const oldHand = $('#hand');
+  if (oldHand) { ui.handScroll = oldHand.scrollLeft; savePanelScroll(); }
   const roleState = p.out ? 'Out' : p.revealed ? 'Revealed' : 'Hidden';
   el.innerHTML = `
     <div class="myrole">
@@ -648,12 +702,14 @@ function renderMine() {
     </div>
     <div class="handzone">
       <div class="handhead">
-        <span class="ttl">YOUR HAND</span>
+        <span class="ttl">YOUR HAND</span>${p.role ? `
+        <span class="narrow">${esc(p.role)}${p.revealed ? ' (revealed)' : ''}</span>` : ''}
         <span class="meta">${v.hand.length} card${v.hand.length === 1 ? '' : 's'}, hand limit ${v.myLimit}${p.allies.length ? `, allied with ${p.allies.map((a) => `<b style="color:${pc(a)}">${esc(nameOf(a))}</b>`).join(', ')}` : ''}</span>
       </div>
       <div class="hand" id="hand">${hand || '<span class="emptyhand">Your hand is empty.</span>'}</div>
       <div id="panel"></div>
     </div>`;
+  if (phone.matches) $('#hand').scrollLeft = ui.handScroll; // redrawing must not lose the player's place
   $('#hand').querySelectorAll('[data-card]').forEach((b) => { b.onclick = () => onCardClick(b.dataset.card); });
 }
 
@@ -716,7 +772,17 @@ function bindPanel(el) {
   });
 }
 
+// On phones a long panel (naming a card, Ravage) scrolls by itself; keep its place while choices are made.
+function savePanelScroll() { const box = $('#panel .panel'); if (box) ui.panelScroll = box.scrollTop; }
 function renderPanel() {
+  const key = ui.lastPanelKey;
+  savePanelScroll();
+  drawPanel();
+  if (ui.lastPanelKey !== key) ui.panelScroll = 0;
+  const box = $('#panel .panel');
+  if (box) box.scrollTop = ui.panelScroll;
+}
+function drawPanel() {
   const el = $('#panel');
   if (!el || !ui.view) return;
   const v = ui.view;
