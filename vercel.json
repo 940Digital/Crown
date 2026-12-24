@@ -1,0 +1,16 @@
+{
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "cp src/cards.js public/cards.js",
+  "outputDirectory": "public",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://crown-game.boss-fleet-cloudflare.workers.dev/api/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}

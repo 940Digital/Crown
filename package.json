@@ -1,0 +1,14 @@
+{
+  "name": "crown",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cp src/cards.js public/cards.js && wrangler dev --port 8787",
+    "deploy": "cp src/cards.js public/cards.js && wrangler deploy",
+    "sim": "node test/sim.mjs",
+    "deploy:vercel": "cp src/cards.js public/cards.js && vercel deploy --prod --yes --scope 940-digital"
+  },
+  "devDependencies": {
+    "wrangler": "4.42.0"
+  }
+}

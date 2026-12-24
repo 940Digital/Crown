@@ -1,0 +1,7 @@
+node_modules
+.wrangler
+public/cards.js
+.vercel
+
+._*
+.DS_Store
