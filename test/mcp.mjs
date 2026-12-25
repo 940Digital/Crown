@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { createServer } from 'node:http';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { Game } from '../src/engine.js';
 import { ROLES, CARD_KEYS } from '../src/cards.js';
 import { TOOLS, checkWebhook, checkWebhookUrl, checkSchema, safeEqual, sign, signature, autoResponse, autoDue, DEFAULT_POLICY, turnOptions, promptOptions, getRules } from '../src/mcp.js';
@@ -187,7 +187,7 @@ await test('initialize, ping, notifications and tools/list', async () => {
   const names = (await rpc('tools/list')).body.result.tools.map((t) => t.name);
   for (const n of ['create_room', 'join_room', 'reconnect', 'leave_room', 'configure_room', 'start_game', 'new_game', 'get_state', 'get_log', 'get_chat', 'get_rules', 'wait_for_event', 'respond_prompt',
     'play_card', 'end_turn', 'block', 'guess_role', 'forged_will', 'betray', 'discard', 'offer', 'gift_offer', 'jester_draw', 'assassin', 'use_role_ability', 'reveal', 'give', 'plague', 'claim_crown', 'ally_give',
-    'send_chat', 'set_auto_policy', 'register_webhook', 'test_webhook', 'unregister_webhook']) assert.ok(names.includes(n), n);
+    'send_chat', 'set_auto_policy', 'register_webhook', 'test_webhook', 'unregister_webhook', 'register_bot', 'update_bot', 'delete_bot', 'test_bot_webhook']) assert.ok(names.includes(n), n);
   assert.equal(JSON.stringify(TOOLS).toLowerCase().includes('intercept'), false);
 });
 await test('HTTP and JSON-RPC errors', async () => {
@@ -882,6 +882,134 @@ if (!LIVE) {
     assert.deepEqual((await got('q'))[0].body.newChat.map((c) => c.text), ['held']);
     await dm(code, t[p], 'old style', r); const [h] = await got('r'); assert.deepEqual(Object.keys(h.body), ['room', 'seq', 'event', 'promptType', 'fromSeat']); assert.equal(h.headers['x-crown-signature'], hmac(KEY, h.text));
     assert.equal(checkWebhook({ url: 'https://hook.test/', secret: KEY }).hook.includeState, true);
+  });
+  // ---- saved bot profiles (env.META is the real Meta class on fake storage)
+  const meta = () => env.META.all.get('global').storage.m;
+  const profiles = () => [...meta()].filter(([k]) => k.startsWith('bot:'));
+  const savedAs = (botKey) => meta().get(`bot:${createHash('sha256').update(botKey).digest('hex')}`);
+  const BOT_HOOK = { url: 'https://hook.test/bot?k=urlsecret', secret: 'topsecret-hmac', authHeader: 'X-Api-Key', authValue: 'topsecret-auth' };
+  const safe = (o, ...more) => { const s = JSON.stringify(o); assert.ok(!/topsecret|urlsecret|hook\.test|"authValue"|"secret"|"url"/.test(s), s); for (const x of more) assert.ok(!s.includes(x), s); return o; };
+  const refuse = async (tool, args, re, tok) => { const r = await raw(tool, args, tok); assert.equal(r.isError, true, `${tool} ${JSON.stringify(r)}`); assert.equal(r.data.ok, false); assert.match(safe(r.data).error, re); return r.data; };
+  const NOBODY = `crown_bot_${'0'.repeat(32)}`;
+  const HEALTHY = { failures: 0, disabled: false, lastOkAt: null, lastStatus: null, lastError: null };
+  const health = (w) => Object.fromEntries(Object.keys(HEALTHY).map((k) => [k, w[k]]));
+  const lobbyRoom = async () => { const { code, hostKey } = await call('create_room'); return { code, hostKey }; };
+
+  await hookTest('register_bot: checks first, shows no secrets, stores only a hash of the key', async () => {
+    await http('/api/meta'); const before = profiles().length;
+    await refuse('register_bot', {}, /webhook, an autoPolicy, or both/); await refuse('register_bot', { name: 'A' }, /webhook, an autoPolicy, or both/);
+    await refuse('register_bot', { webhook: { ...BOT_HOOK, url: 'http://hook.test/' } }, /https/); await refuse('register_bot', { webhook: { ...BOT_HOOK, url: 'https://10.0.0.1/' } }, /public host/);
+    await refuse('register_bot', { webhook: { url: BOT_HOOK.url } }, /webhook\.secret/); await refuse('register_bot', { webhook: { url: BOT_HOOK.url, secret: BOT_HOOK.secret, authHeader: 'X-A' } }, /together/);
+    await refuse('register_bot', { webhook: { ...BOT_HOOK, signatureHeader: 'Host' } }, /reserved/); await refuse('register_bot', { webhook: { ...BOT_HOOK, failures: 1 } }, /webhook\.failures/);
+    await refuse('register_bot', { webhook: BOT_HOOK, autoPolicy: { delayMinSec: 9 } }, /delayMinSec/); await refuse('register_bot', { autoPolicy: { delayMinSec: 0 } }, /autoPolicy\.delayMinSec/);
+    await refuse('register_bot', { name: '  ', autoPolicy: {} }, /blank/); await refuse('register_bot', { name: 'x'.repeat(61), autoPolicy: {} }, /name must be/); await refuse('register_bot', { room: 'ABCDE', autoPolicy: {} }, /Unknown argument/);
+    assert.equal(profiles().length, before, 'nothing invalid is saved');
+    const a = safe(await call('register_bot', { name: ' Blitz  Bot ', webhook: BOT_HOOK, autoPolicy: { autoEndTurnOnlyDefense: true } }));
+    assert.deepEqual(Object.keys(a).sort(), ['autoPolicy', 'botKey', 'name', 'ok', 'webhook']); assert.equal(a.ok, true); assert.match(a.botKey, /^crown_bot_[0-9a-f]{32}$/); assert.equal(a.name, 'Blitz Bot');
+    assert.deepEqual(a.autoPolicy, { ...DEFAULT_POLICY, autoEndTurnOnlyDefense: true }); assert.deepEqual(health(a.webhook), HEALTHY); assert.equal(a.webhook.sigFormat, 'raw');
+    const b = await call('register_bot', { autoPolicy: {} }); assert.deepEqual([b.name, b.webhook, b.autoPolicy], [null, null, DEFAULT_POLICY]); assert.notEqual(a.botKey, b.botKey);
+    const c = await call('register_bot', { webhook: BOT_HOOK }); assert.deepEqual([c.name, c.autoPolicy], [null, null]);
+    assert.equal(profiles().length, before + 3); assert.equal(savedAs(a.botKey).webhook.secret, BOT_HOOK.secret);
+    assert.ok(!JSON.stringify([...meta()]).includes(a.botKey), 'the raw key is not stored');
+    const text = await (await http('/api/meta')).text(); assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['notes', 'rulebook']); safe(text, a.botKey, 'crown_bot_', 'Blitz Bot', 'bot:');
+    for (const path of ['/api/meta/bots/get', '/api/bots/get', '/bots/get']) assert.equal((await http(path, { method: 'POST', body: '{}' })).status, 404);
+  });
+  await hookTest('test_bot_webhook: one signed test POST, raw or stripe, and the profile never changes', async () => {
+    fresh(); await refuse('test_bot_webhook', { botKey: NOBODY }, /Unknown botKey/); await refuse('test_bot_webhook', { botKey: 'short' }, /botKey must be/);
+    await refuse('test_bot_webhook', { botKey: (await call('register_bot', { autoPolicy: {} })).botKey }, /no webhook/); assert.equal(hits.length, 0);
+    for (const sigFormat of ['raw', 'stripe']) {
+      fresh(); const { botKey } = await call('register_bot', { webhook: { ...BOT_HOOK, sigFormat, signatureHeader: 'X-Grok-Signature' } });
+      const ok = safe(await call('test_bot_webhook', { botKey })); assert.deepEqual(Object.keys(ok).sort(), ['deliveryMs', 'ok', 'status']); assert.equal(ok.status, 200);
+      const [h] = hits; assert.deepEqual(h.body, { room: null, seq: 0, event: 'test', promptType: null, fromSeat: null }); assert.equal(h.method, 'POST'); assert.equal(h.path, 'bot?k=urlsecret');
+      const sig = h.headers['x-grok-signature'];
+      if (sigFormat === 'raw') assert.equal(sig, hmac(BOT_HOOK.secret, h.text));
+      else { const [, ts, v1] = sig.match(/^t=(\d{10}),v1=([0-9a-f]{64})$/); assert.equal(v1, hmac(BOT_HOOK.secret, `${ts}.${h.text}`)); }
+      assert.equal(h.headers['x-api-key'], BOT_HOOK.authValue); assert.equal(h.headers['x-crown-signature'], undefined); assert.equal(h.headers['user-agent'], 'Crown-Webhook/1.0 (+https://github.com/940Digital/Crown)');
+      const was = structuredClone(savedAs(botKey));
+      for (const status of [500, 503, 429, 404, 302]) { answer = () => status; const r = await refuse('test_bot_webhook', { botKey }, /HTTP/); assert.equal(r.status, status); assert.match(r.error, new RegExp(status)); }
+      await quiet(); assert.equal(hits.length, 6, 'no retries'); assert.deepEqual(savedAs(botKey), was);
+      answer = () => 200; assert.equal((await call('test_bot_webhook', { botKey })).ok, true);
+    }
+  });
+  await hookTest('join_room with a botKey: saved webhook, policy and name apply, and the bot is woken for turn, prompt and chat', async () => {
+    const { code, hostKey } = await lobbyRoom(); fresh();
+    const { botKey } = await call('register_bot', { name: 'Blitz', webhook: BOT_HOOK, autoPolicy: { autoPassNoBetray: false } });
+    const nameless = (await call('register_bot', { webhook: BOT_HOOK })).botKey;
+    // refused without seating anyone
+    assert.deepEqual(await refuse('join_room', { room: code, name: 'A', botKey: NOBODY }, /./), { ok: false, error: 'Unknown botKey.' });
+    await refuse('join_room', { room: code, botKey: nameless }, /name/); await refuse('join_room', { room: code }, /Missing argument: name/);
+    await refuse('join_room', { room: code, botKey, autoPolicy: { delayMinSec: 9 } }, /delayMinSec/); await refuse('join_room', { room: code, botKey, webhook: { ...BOT_HOOK, url: 'https://10.0.0.1/' } }, /public host/);
+    await refuse('join_room', { room: code, name: 'A', freshHook: true }, /Unknown argument/); assert.equal(obj(code).room.seats.length, 0);
+    await refuse('join_room', { room: 'ZZZZQ', botKey }, /Room not found/);
+
+    const j = safe(await call('join_room', { room: code, botKey }), botKey);
+    assert.deepEqual(Object.keys(j).sort(), ['autoPolicy', 'seat', 'token', 'webhook']); assert.equal(obj(code).room.seats[0].name, 'Blitz');
+    assert.deepEqual(j.autoPolicy, { ...DEFAULT_POLICY, autoPassNoBetray: false }); assert.deepEqual(j.webhook.openPrompts, []); assert.deepEqual(health(j.webhook), HEALTHY);
+    const named = await call('join_room', { room: code, name: 'Other', botKey: nameless }); assert.equal(named.autoPolicy, undefined); assert.equal(obj(code).room.seats[1].name, 'Other');
+    await call('unregister_webhook', { room: code }, named.token);
+    const t = [j.token, named.token]; for (const name of ['C', 'D']) t.push((await call('join_room', { room: code, name })).token);
+    await call('start_game', { room: code }, hostKey); await quiet(); fresh();
+    const signed = (h) => assert.equal(h.headers['x-crown-signature'], hmac(BOT_HOOK.secret, h.text)); const path = 'bot?k=urlsecret';
+    const ask = async (fn) => { fresh(); rig(code, fn); const [h] = await got(path); signed(h); return h.body; };
+    const pr = (type, more) => (s) => { s.prompts = [{ id: `x${type}`, type, player: 0, deadline: Date.now() + 60000, ...more }]; };
+    let b = await ask(pr('turn')); assert.deepEqual([b.event, b.promptType, b.room], ['turn', 'turn', code]);
+    b = await ask(pr('guess', { from: 1 })); assert.deepEqual([b.event, b.promptType, b.fromSeat], ['prompt', 'guess', 1]);
+    fresh(); await dm(code, t[1], 'psst', 0); const [h] = await got(path); signed(h); assert.equal(h.body.event, 'chat_dm'); assert.equal(h.body.newChat.at(-1).text, 'psst');
+    // the key stays out of the room: its storage, every seat's view and every POST
+    for (const tok of t) safe(await call('get_state', { room: code }, tok), botKey);
+    assert.ok(!JSON.stringify([obj(code).room, [...store(code).m], hits]).includes(botKey));
+  });
+  await hookTest('botKey: arguments sent along win for that room, on join_room and reconnect', async () => {
+    const { code } = await lobbyRoom(); fresh();
+    const { botKey } = await call('register_bot', { name: 'Blitz', webhook: { ...BOT_HOOK, events: ['turn'] }, autoPolicy: { delayMinSec: 5, autoEndTurnOnlyDefense: true } }); const was = structuredClone(savedAs(botKey));
+    const own = { url: 'https://hook.test/own', secret: KEY, events: ['chat_all'] };
+    const j = await call('join_room', { room: code, botKey, name: 'Mine', webhook: own, autoPolicy: { delayMinSec: 2 } }); const { mcp, room } = obj(code);
+    assert.equal(room.seats[0].name, 'Mine'); assert.deepEqual(j.autoPolicy, { ...DEFAULT_POLICY, delayMinSec: 2, autoEndTurnOnlyDefense: true }); assert.deepEqual(j.webhook.events, ['chat_all']);
+    assert.equal(mcp.hooks.get(0).url, own.url); assert.equal(mcp.hooks.get(0).authHeader, undefined, 'the saved webhook is replaced whole');
+    // reconnect: nothing changes for a bad key or a bad mix
+    await refuse('reconnect', { room: code, botKey: NOBODY, autoPolicy: { delayMinSec: 3 } }, /^Unknown botKey\.$/, j.token); await refuse('reconnect', { room: code, botKey, autoPolicy: { delayMaxSec: 4 } }, /delayMinSec/, j.token);
+    assert.equal(mcp.policy.get(0).delayMinSec, 2); assert.equal(mcp.hooks.get(0).url, own.url);
+    assert.equal((await raw('reconnect', { room: code, botKey }, 'bad-token')).status, 401); assert.equal((await raw('reconnect', { room: code, botKey })).status, 401);
+    const r = safe(await call('reconnect', { room: code, botKey }, j.token), botKey);
+    assert.deepEqual([r.seat, r.phase, r.autoPolicy.delayMinSec, r.webhook.events.join(), r.webhook.openPrompts.length], [0, 'lobby', 5, 'turn', 0]); assert.equal(mcp.hooks.get(0).url, BOT_HOOK.url); assert.equal(room.seats[0].name, 'Mine');
+    const r2 = await call('reconnect', { room: code, botKey, webhook: own, autoPolicy: { delayMaxSec: 9 } }, j.token); assert.deepEqual([r2.autoPolicy.delayMinSec, r2.autoPolicy.delayMaxSec, r2.webhook.events.join()], [5, 9, 'chat_all']);
+    assert.deepEqual(savedAs(botKey), was, 'the profile is untouched');
+    // a decision already waiting is listed
+    const x = await table(); const p = obj(x.code).game.s.turn.player; const o = await call('reconnect', { room: x.code, botKey }, x.t[p]); assert.deepEqual(o.webhook.openPrompts.map((q) => q.type), ['turn']);
+  });
+  await hookTest('botKey: a webhook that fails in one room stays healthy in the profile and in other rooms', async () => {
+    fresh(); const { botKey } = await call('register_bot', { name: 'Blitz', webhook: BOT_HOOK }); const was = structuredClone(savedAs(botKey));
+    const a = await lobbyRoom(); const b = await lobbyRoom(); const path = 'bot?k=urlsecret';
+    const ja = await call('join_room', { room: a.code, botKey }); const ta = (await call('join_room', { room: a.code, name: 'Talker' })).token; const m = obj(a.code).mcp;
+    answer = () => 404; // final: one failure each
+    for (let i = 1; i <= 3; i++) { await dm(a.code, ta, `m${i}`); await got(path, i); await until(() => m.hooks.get(0).failures === i, `failure ${i}`); }
+    assert.equal((await call('get_state', { room: a.code }, ja.token)).webhook.disabled, true); assert.deepEqual(savedAs(botKey), was, 'the profile is untouched');
+    fresh(); const jb = await call('join_room', { room: b.code, botKey }); assert.deepEqual(health(jb.webhook), HEALTHY);
+    const tb = (await call('join_room', { room: b.code, name: 'Talker' })).token; await dm(b.code, tb, 'hello B'); const [h] = await got(path);
+    assert.deepEqual([h.body.room, h.body.newChat.map((c) => c.text)], [b.code, ['hello B']]); await settled(obj(b.code).mcp, 0);
+    assert.equal((await call('get_state', { room: b.code }, jb.token)).webhook.failures, 0); assert.equal(m.hooks.get(0).disabled, true, 'room A stays off');
+    // reconnect with the key starts afresh in room A, from the chat that comes next
+    fresh(); const again = await call('reconnect', { room: a.code, botKey }, ja.token); assert.deepEqual(health(again.webhook), HEALTHY); assert.deepEqual([m.hooks.get(0).pend, m.hooks.get(0).chatSeen], [null, m.lastChat]);
+    await dm(a.code, ta, 'm4'); const [h4] = await got(path); assert.deepEqual(h4.body.newChat.map((c) => c.text), ['m4']);
+  });
+  await hookTest('update_bot and delete_bot', async () => {
+    fresh(); const { botKey } = await call('register_bot', { name: 'Blitz', webhook: BOT_HOOK, autoPolicy: { delayMinSec: 5 } }); const { code } = await lobbyRoom(); const j = await call('join_room', { room: code, botKey });
+    const up = async (args) => { const r = safe(await call('update_bot', { botKey, ...args }), botKey); assert.deepEqual(Object.keys(r).sort(), ['autoPolicy', 'name', 'ok', 'webhook']); return r; };
+    const was = structuredClone(savedAs(botKey)); const n = profiles().length;
+    await refuse('update_bot', { botKey: NOBODY, name: 'X' }, /^Unknown botKey\.$/); await refuse('update_bot', { name: 'X' }, /botKey/); await refuse('update_bot', { botKey, name: ' ' }, /blank/);
+    await refuse('update_bot', { botKey, name: 'New', webhook: { events: ['turn'] } }, /webhook\.url/); await refuse('update_bot', { botKey, name: 'New', webhook: { ...BOT_HOOK, url: 'http://x.com' } }, /https/);
+    await refuse('update_bot', { botKey, name: 'New', autoPolicy: { delayMaxSec: 4 } }, /delayMinSec/); assert.deepEqual(savedAs(botKey), was, 'all or nothing'); assert.equal(profiles().length, n);
+    let r = await up({ name: 'New' }); assert.deepEqual([r.name, r.autoPolicy.delayMinSec, r.webhook.sigFormat], ['New', 5, 'raw']);
+    r = await up({ autoPolicy: { delayMaxSec: 20 } }); assert.deepEqual([r.autoPolicy.delayMinSec, r.autoPolicy.delayMaxSec], [5, 20]);
+    r = await up({ webhook: { url: 'https://hook.test/new', secret: KEY, sigFormat: 'stripe' } }); assert.equal(r.webhook.sigFormat, 'stripe'); assert.equal(savedAs(botKey).webhook.authValue, undefined, 'replaced whole');
+    assert.equal(obj(code).mcp.hooks.get(0).url, BOT_HOOK.url, 'a joined room keeps its copy'); await call('test_bot_webhook', { botKey }); assert.equal(hits.at(-1).path, 'new');
+    await Promise.all([up({ name: 'Both' }), up({ autoPolicy: { delayMinSec: 6 } })]); assert.deepEqual([savedAs(botKey).name, savedAs(botKey).autoPolicy.delayMinSec], ['Both', 6]);
+    r = await up({ name: null, webhook: null, autoPolicy: null }); assert.deepEqual(r, { ok: true, name: null, webhook: null, autoPolicy: null });
+    await refuse('test_bot_webhook', { botKey }, /no webhook/); await refuse('join_room', { room: code, botKey }, /name/); assert.deepEqual(Object.keys(await call('join_room', { room: code, name: 'Plain', botKey })).sort(), ['seat', 'token']);
+
+    assert.deepEqual(await call('delete_bot', { botKey }), { ok: true }); assert.equal(savedAs(botKey), undefined); assert.equal(profiles().length, n - 1); const seats = obj(code).room.seats.length;
+    for (const [tool, args, tok] of [['delete_bot', {}], ['update_bot', { name: 'X' }], ['test_bot_webhook', {}], ['join_room', { room: code, name: 'Z' }], ['reconnect', { room: code }, j.token]]) await refuse(tool, { ...args, botKey }, /^Unknown botKey\.$/, tok);
+    assert.equal(obj(code).room.seats.length, seats); assert.equal(savedAs(botKey), undefined); assert.ok(obj(code).mcp.hooks.get(0), 'the seat keeps its webhook');
   });
   globalThis.fetch = realFetch;
   server.closeAllConnections(); server.close();
