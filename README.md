@@ -77,6 +77,10 @@ The host can pause a running game with the Pause button, or over MCP with `pause
 - Cloudflare answers Python `urllib`'s default `User-Agent` with HTTP 403 on `*.workers.dev`. Send your own `User-Agent`, use `curl` or Node `fetch`, or call `https://crown-game-xi.vercel.app/api/mcp`.
 - `get_chat` and `get_log` return their items in `entries`.
 
+## Deploying
+
+Merging to `main` deploys both halves: Cloudflare Workers Builds runs `npm run deploy` for the game server, and Vercel publishes the page. Use `npm run deploy` rather than plain `wrangler deploy`: it first copies `src/cards.js` to the git-ignored `public/cards.js`, which the page needs. A server deploy restarts the rooms, so a move in progress is undone.
+
 ## Tests
 
 ```bash
