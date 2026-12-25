@@ -362,6 +362,7 @@ const HOOK_BACKOFF = [5000, 20000, 60000]; // wait before each of the 3 retries
 const HOOK_TIMEOUT = 5000;
 const HOOK_MAX_FAILURES = 3; // deliveries in a row that failed every retry
 const HOOK_QUEUE_PER_SEAT = 20;
+const KEEP_ALIVE = 30000;
 const fail = (error, extra = {}) => ({ ok: false, error, ...extra });
 const last = (arr) => (arr.length ? arr[arr.length - 1] : null);
 // Prompt ids can repeat after the engine restores a snapshot; the deadline tells such prompts apart.
@@ -402,6 +403,7 @@ export class RoomMcp {
     this.hookq = []; // failed webhook deliveries waiting for a retry
     this.waits = new Map(); // seat -> pending wait_for_event
     this.ticking = false;
+    this.keepAt = null; // next keep-alive alarm
     this.resetGame();
   }
   // Everything tied to one run of the engine.
@@ -517,7 +519,8 @@ export class RoomMcp {
       this.notified.add(keyOf(pr));
       this.emit(pr.player, 'prompt', { promptType: pr.type, fromSeat: pr.from ?? null });
     }
-    if (dirty) { this.saveAuto(); this.host.scheduleNextAlarm(); }
+    if (dirty) this.saveAuto();
+    this.host.scheduleNextAlarm();
 
     const chat = g ? g.s.chat : this.room.lobbyChat || [];
     for (const c of chat.filter((x) => x.i > this.lastChat)) {
@@ -538,8 +541,18 @@ export class RoomMcp {
   canSee(seat, c) { return c.from !== seat && (c.rec == null || c.rec.includes(seat)); }
 
   // ---- alarm work
-  nextDue() { return Math.min(Infinity, ...this.auto.map((e) => e.due), ...this.hookq.map((e) => e.due)); }
+  // Cloudflare unloads a room that gets no events for a minute or two, which stops the engine's timers and
+  // undoes the move in progress. An open WebSocket prevents that. A running game played only over MCP has
+  // none, so wake it regularly instead. Cleanup still closes the room, which bounds this.
+  keepAlive() {
+    const need = this.seen.size > 0 && !this.host.conns.size && this.game && !this.over && this.game.s.prompts.length > 0;
+    if (!need) this.keepAt = null;
+    else if (this.keepAt == null) this.keepAt = Date.now() + KEEP_ALIVE;
+    return this.keepAt ?? Infinity;
+  }
+  nextDue() { return Math.min(this.keepAlive(), ...this.auto.map((e) => e.due), ...this.hookq.map((e) => e.due)); }
   async runDue(now) {
+    if (this.keepAt != null && this.keepAt <= now) this.keepAt = null; // waking up was the whole job
     const due = this.auto.filter((e) => e.due <= now);
     if (due.length) {
       this.auto = this.auto.filter((e) => e.due > now);

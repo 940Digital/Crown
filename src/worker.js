@@ -160,7 +160,7 @@ export class GameRoom extends DurableObject {
   // ---- cleanup: every room keeps an alarm pending, so even a restart that drops
   // its sockets without a close event still ends with the empty room being wiped.
   get graceMs() { return Number(this.env.EMPTY_ROOM_GRACE_SEC || EMPTY_GRACE_SEC) * 1000; }
-  // The room has one alarm for three jobs: this cleanup, MCP auto-passes and webhook retries.
+  // The room has one alarm for four jobs: this cleanup, MCP auto-passes, webhook retries and the MCP keep-alive.
   // Always set it here, so that it goes off for whichever comes first.
   scheduleNextAlarm() {
     if (this.destroyed || !this.room) return;

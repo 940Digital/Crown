@@ -440,7 +440,7 @@ if (!LIVE) {
     assert.equal((await call('wait_for_event', { room: code, since_seq: obj(code).game.s.seq - 1, timeout_sec: 0 }, t[q])).event, 'timeout');
     const w = await call('wait_for_event', { room: code, since_seq: obj(code).game.s.seq, timeout_sec: 5 }, t[p]);
     assert.equal(w.event, 'prompt'); assert.equal(w.prompts[0].type, 'guess'); assert.ok(Date.now() - t0 >= 1000);
-    assert.equal(store(code).m.has('mcp:auto'), false); await until(() => store(code).at === obj(code).cleanupAt, 'alarm back to cleanup');
+    assert.equal(store(code).m.has('mcp:auto'), false); await until(() => store(code).at === obj(code).mcp.keepAt, 'alarm back to keep-alive');
   });
   await test('auto-pass never fires with an option, and is dropped if the player answers first', async () => {
     const a = await table(); for (const tok of a.t) await call('set_auto_policy', { room: a.code, delayMinSec: 1, delayMaxSec: 1 }, tok);
@@ -463,6 +463,20 @@ if (!LIVE) {
     await call('ally_give', { room: code, cards: [card] }, t[ally]);
     assert.equal(obj(code).mcp.auto.length, 0);
     await sleep(1200); assert.equal(g.s.turn.player, p);
+  });
+  await test('keep-alive runs only for a game in progress with MCP players and no WebSocket', async () => {
+    const { code, hostKey, t } = await table({ start: false }); const r = obj(code); const s = store(code);
+    assert.equal(s.at, r.cleanupAt, 'not in the lobby');
+    await call('start_game', { room: code }, hostKey); await until(() => s.at === r.mcp.keepAt, 'keep-alive set');
+    const first = s.at; assert.ok(first - Date.now() > 25000 && first - Date.now() <= 30000);
+    await call('get_state', { room: code }, t[0]); assert.equal(s.at, first, 'calls do not rewrite the alarm');
+    const { n } = r.game.s.turn; r.mcp.keepAt = 0; await r.alarm();
+    assert.ok(s.at === r.mcp.keepAt && s.at - Date.now() > 25000, 'set again'); assert.equal(r.game.s.turn.n, n);
+    const ws = { send() {} }; r.conns.set(ws, { seat: null }); await r.markOccupied(); assert.equal(s.at, r.cleanupAt, 'a WebSocket is enough');
+    r.conns.delete(ws); await r.markEmpty(); assert.equal(s.at, r.mcp.keepAt);
+    r.mcp.seen.clear(); r.scheduleNextAlarm(); assert.equal(s.at, r.cleanupAt, 'not without MCP players');
+    await call('get_state', { room: code }, t[0]); assert.equal(s.at, r.mcp.keepAt);
+    rig(code, (st, g) => { try { g.win([0], 'done'); } catch { /* GameOver */ } }); await until(() => s.at === r.cleanupAt, 'stops at game over');
   });
   await test('restart: stale auto-passes are dropped, waits resync, policy and seats survive', async () => {
     const { code, t } = await table();
