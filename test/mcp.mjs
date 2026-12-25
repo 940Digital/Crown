@@ -207,8 +207,13 @@ await test('HTTP and JSON-RPC errors', async () => {
 await test('a room that does not exist is rejected and never created', async () => {
   for (const [tool, args, tok] of [['join_room', { name: 'A' }], ['get_state', {}, 'x'], ['configure_room', {}, 'x']]) {
     const r = await raw(tool, { room: 'ZZZZQ', ...args }, tok);
-    assert.equal(r.isError, true); assert.equal(r.data.error, 'Room not found.');
+    if (!tok) { assert.equal(r.status, 200); assert.equal(r.isError, true); assert.equal(r.data.error, 'Room not found.'); }
+    else { assert.equal(r.status, 401); assert.equal(r.data, null); }
   }
+  assert.equal((await raw('get_state', { room: 'ZZZZQ' })).status, 401);
+  // a bad token gets exactly the same answer whether or not the room exists
+  const { code } = await call('create_room');
+  for (const tool of ['get_state', 'reconnect', 'start_game', 'configure_room']) assert.deepEqual(await raw(tool, { room: 'ZZZZQ' }, 'bad'), await raw(tool, { room: code }, 'bad'), tool);
   if (!LIVE) { assert.equal(store('ZZZZQ').m.size, 0); assert.equal(store('ZZZZQ').at, null); }
   assert.match((await raw('join_room', { name: 'A' })).data.error, /room code/);
   assert.match((await raw('join_room', { room: '../x', name: 'A' })).data.error, /room code/);
@@ -335,6 +340,8 @@ if (LIVE) {
     await until(() => got.some((m) => m.t === 'joined'), 'ws join');
     const t = []; for (const name of ['A', 'B', 'C']) t.push((await call('join_room', { room: code, name })).token);
     await until(() => state()?.room.seats.length === 4, 'seats on ws');
+    assert.equal(state().room.seats[0].host, true); // the join right behind hello still counted as the host's
+    await until(() => state().room.seats.every((s) => s.connected), 'MCP players shown as connected');
     assert.deepEqual(Object.keys(state()).sort(), ['chat', 'host', 'log', 'now', 'room', 'seat', 't', 'view']);
     assert.deepEqual(Object.keys(state().room.seats[1]).sort(), ['connected', 'host', 'name']);
     say({ t: 'start' });
@@ -555,7 +562,7 @@ if (!LIVE) {
     const wait = call('wait_for_event', { room: code, since_seq: 0, timeout_sec: 1 }, t[0]);
     assert.equal((await wait).event, 'timeout');
     await until(() => store(code).m.size === 0, 'room wiped', 3000);
-    assert.equal((await raw('get_state', { room: code }, t[0])).data.error, 'Room not found.');
+    assert.equal((await raw('get_state', { room: code }, t[0])).status, 401); assert.equal((await raw('join_room', { room: code, name: 'x' })).data.error, 'Room not found.');
     await until(() => !meta.m.has(`room:${code}`), 'index cleared');
     // a human connection alone still counts, exactly as before
     const b = await table({ start: false }); obj(b.code).conns.set({ send() {} }, { seat: null });
@@ -579,6 +586,34 @@ if (!LIVE) {
     const [c] = give(s, q, 'guard');
     assert.match(g.allyGive(q, [c, c]), /do not hold/); assert.deepEqual(s.players[q].hand, [c]);
     assert.equal(g.allyGive(q, [c]), null);
+  });
+  await test('browsers see MCP players as connected, in the lobby and at the table', async () => {
+    env.EMPTY_ROOM_GRACE_SEC = '0.6';
+    const { code, hostKey } = await call('create_room'); const r = obj(code); const got = [];
+    const ws = { send: (m) => got.push(JSON.parse(m)) }; const conn = { seat: null, token: null, lastLog: 0, lastChat: 0 }; r.conns.set(ws, conn);
+    const dots = () => got.findLast((m) => m.t === 'state')?.room.seats.map((s) => s.connected).join();
+    const say = (m) => r.onMessage(ws, JSON.stringify(m));
+    await Promise.all([say({ t: 'hello', hostKey }), say({ t: 'join', name: 'Human' })]); // sent back to back
+    assert.equal(r.room.seats[0].host, true); assert.equal(conn.seat, 0);
+    const t = []; for (const name of ['A', 'B', 'C']) t.push((await call('join_room', { room: code, name })).token);
+    await until(() => dots() === 'true,true,true,true', 'lobby dots on');
+    await until(() => dots() === 'true,false,false,false', 'dots go off by themselves'); // the browser's own stays on
+    await call('reconnect', { room: code }, t[1]); await until(() => dots() === 'true,false,true,false', 'back on without other activity');
+    assert.deepEqual((await call('get_state', { room: code }, t[1])).seats.map((s) => s.connected).join(), dots());
+    await say({ t: 'start' }); await until(() => got.findLast((m) => m.t === 'state').view, 'table');
+    await until(() => dots() === 'true,false,false,false', 'table dots off');
+    await call('get_state', { room: code }, t[2]); await until(() => dots() === 'true,false,false,true', 'table dot on');
+    assert.deepEqual(Object.keys(got.at(-1).room.seats[3]).sort(), ['connected', 'host', 'name']);
+    r.conns.delete(ws); delete env.EMPTY_ROOM_GRACE_SEC;
+  });
+  await test('seat tokens: only the whole token matches; seats stay right when one is removed', async () => {
+    const { code, t } = await table({ start: false }); const r = obj(code);
+    for (let i = 0; i < 4; i++) assert.equal(await r.seatOf(t[i]), i);
+    for (const bad of [null, undefined, '', 0, {}, [t[0]], t[0].slice(1), t[0] + 'x', t[0].toUpperCase() + ' ']) assert.equal(await r.seatOf(bad), -1);
+    const conns = t.map((token, seat) => { const c = { seat, token }; r.conns.set({ send() {} }, c); return c; });
+    const during = r.seatOf(t[3]); await r.removeSeat(1);
+    assert.equal(await during, 2); assert.deepEqual(conns.map((c) => c.seat), [0, null, 1, 2]); assert.equal(conns[1].token, null); assert.equal(await r.seatOf(t[1]), -1);
+    r.conns.clear();
   });
   await test('/api/meta does not list rooms', async () => {
     assert.deepEqual(Object.keys(await (await http('/api/meta')).json()).sort(), ['notes', 'rulebook']);

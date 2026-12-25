@@ -73,7 +73,7 @@ function cardHTML(key, { id, sel, dim, mark, hint, big, button = true, extra = '
   const tag = button ? 'button' : 'div';
   return `<${tag} class="card t-${type}${big ? ' big' : ''}${sel ? ' sel' : ''}${dim ? ' dim' : ''}${mark ? ' mark' : ''}" ${id ? `data-card="${id}"` : ''} ${button ? 'type="button"' : ''} aria-label="${esc(def.name)} (${TYPE_LABEL[type]} card): ${esc(cardText(key, gameMode()))}" ${extra}>
     <div class="band">${TYPE_LABEL[type].toUpperCase()}</div>
-    <div class="nm">${esc(def.name)}</div>
+    <div class="nm">${esc(def.name).replace('Counterattack', 'Counter&shy;attack')}</div>
     <div class="sig">${glyph(type)}</div>
     <div class="tx">${esc(cardText(key, gameMode()))}</div>
     <div class="hint">${esc(hint || '')}</div>
@@ -310,7 +310,7 @@ function renderLobby() {
       <h2>THE TABLE</h2>
       <div class="help">Room code</div>
       <div class="bigcode">${esc(r.code)}</div>
-      <div class="row"><button class="btn sm" id="copy2" type="button">Copy invite link</button><span class="help" style="font-size:14px">${r.spectators ? `${r.spectators} watching` : ''}</span></div>
+      ${r.spectators ? `<div class="help" style="font-size:14px">${r.spectators} watching</div>` : ''}
       <div class="seatlist">${seats}</div>
       ${mine ? `<div class="row"><button class="btn" id="leave" type="button">Leave seat</button></div>` : `
         <form class="field" id="seatform">
@@ -345,7 +345,6 @@ function renderLobby() {
       </div>
     </section>
   </div>`;
-  $('#copy2').onclick = () => { navigator.clipboard?.writeText(`${location.origin}/r/${r.code}`); toast('Invite link copied.', 'info'); };
   $('#lob-rules').onclick = () => openModal('rules');
   $('#lob-notes').onclick = () => openModal('notes');
   const sf = $('#seatform');
@@ -427,7 +426,7 @@ function renderMtabs() {
     const t = b.dataset.mtab; const on = t === ui.mtab;
     b.classList.toggle('on', on);
     if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
-    const n = t === 'chat' ? unreadTotal() : 0; const move = t === 'hand' && !!pr;
+    const n = t === 'chat' ? unreadTotal() : 0; const move = t === 'hand' && !on && !!pr;
     const badge = b.querySelector('.badge');
     badge.hidden = !n && !move;
     badge.textContent = move ? 'Your move' : n > 99 ? '99+' : n || '';

@@ -1,6 +1,7 @@
 node_modules
 .wrangler
-src
+src/*
+!src/cards.js
 test
 .dev.vars
 wrangler.jsonc

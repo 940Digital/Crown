@@ -4,7 +4,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Game } from './engine.js';
 import { DEFAULT_RULEBOOK } from './rulebook.js';
-import { handleMcp, RoomMcp } from './mcp.js';
+import { handleMcp, RoomMcp, safeEqual } from './mcp.js';
 
 const MIN_SEATS = 4;
 const MAX_SEATS = 8;
@@ -118,6 +118,7 @@ export class GameRoom extends DurableObject {
     this.room = null;
     this.game = null;
     this.flushTimer = null;
+    this.presenceTimer = null; // when the next MCP player's presence lapses
     this.errors = 0;
     this.cleanupAt = null; // when to next check whether the room is empty
     this.alarmAt = null; // what the one alarm is set to, if known
@@ -202,6 +203,7 @@ export class GameRoom extends DurableObject {
     const { code } = this.room;
     this.destroyed = true;
     if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null; }
+    clearTimeout(this.presenceTimer);
     if (this.game) this.game.cleanupPrompts();
     this.game = null; this.lastStable = null; this.room = null; this.cleanupAt = null; this.alarmAt = null;
     this.mcp.destroyed();
@@ -286,7 +288,13 @@ export class GameRoom extends DurableObject {
     return res.json();
   }
 
-  seatOf(token) { return token ? this.room.seats.findIndex((s) => s.token === token) : -1; }
+  // Checks every seat in constant time. The index is looked up last, in case seats moved during the check.
+  async seatOf(token) {
+    if (!token || !this.room) return -1;
+    const seats = [...this.room.seats];
+    const same = await Promise.all(seats.map((s) => safeEqual(token, s.token)));
+    return this.room ? this.room.seats.indexOf(seats[same.indexOf(true)]) : -1;
+  }
   // The host is whoever created the room (holds its host key), or whoever sits in the host's seat.
   isHost(conn) {
     const room = this.room;
@@ -316,8 +324,8 @@ export class GameRoom extends DurableObject {
     const room = this.room;
     const [gone] = room.seats.splice(seat, 1);
     if (gone.host && !room.hostKey && room.seats.length) room.seats[0].host = true;
+    this.reseat(seat);
     await Promise.all([this.saveRoom(), this.mcp.seatRemoved(seat)]);
-    this.reseat();
     this.scheduleFlush();
   }
   async applySettings(m) {
@@ -391,11 +399,14 @@ export class GameRoom extends DurableObject {
     try { m = JSON.parse(data); } catch { return; }
     const conn = this.conns.get(ws);
     if (!conn) return;
+    if (conn.auth) await conn.auth; // a hello is still being checked: keep messages in order
     const room = this.room;
     const err = (msg) => this.send(ws, { t: 'error', msg });
     switch (m.t) {
       case 'hello': {
-        const seat = this.seatOf(m.token);
+        const auth = conn.auth = this.seatOf(m.token);
+        const seat = await auth;
+        if (conn.auth === auth) conn.auth = null;
         conn.seat = seat >= 0 ? seat : null;
         conn.token = seat >= 0 ? m.token : null;
         conn.hostKey = room.hostKey && m.hostKey === room.hostKey ? m.hostKey : null;
@@ -486,11 +497,10 @@ export class GameRoom extends DurableObject {
     }
   }
 
-  reseat() {
+  // A seat was removed: those after it move down one.
+  reseat(removed) {
     for (const c of this.conns.values()) {
-      const s = this.seatOf(c.token);
-      c.seat = s >= 0 ? s : null;
-      if (s < 0) c.token = null;
+      if (c.seat === removed) { c.seat = null; c.token = null; } else if (c.seat > removed) c.seat--;
     }
     for (const [ws, c] of this.conns) this.send(ws, { t: 'hello', seat: c.seat, token: c.token, host: this.isHost(c) });
   }
@@ -501,13 +511,24 @@ export class GameRoom extends DurableObject {
     this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(); }, 40);
   }
 
+  // Per seat: is a browser open on it, or has it used MCP recently?
+  connectedSeats(now) {
+    const live = new Set([...this.conns.values()].map((c) => c.seat));
+    return this.room.seats.map((_, i) => live.has(i) || this.mcp.isSeen(i, now));
+  }
+
   flush() {
     const room = this.room;
     if (!room) return;
-    const connected = new Set([...this.conns.values()].map((c) => c.seat).filter((s) => s != null));
+    const now = Date.now();
+    const connected = this.connectedSeats(now);
+    // Nothing happens in the room when an MCP player goes quiet, so come back to update the browsers.
+    clearTimeout(this.presenceTimer);
+    const lapse = this.conns.size ? this.mcp.nextLapse(now) : Infinity;
+    if (lapse < Infinity) this.presenceTimer = setTimeout(() => this.scheduleFlush(), lapse - now);
     const roomInfo = {
       code: room.code, phase: room.phase, settings: room.settings, games: room.games,
-      seats: room.seats.map((s, i) => ({ name: s.name, connected: connected.has(i), host: !!s.host })),
+      seats: room.seats.map((s, i) => ({ name: s.name, connected: connected[i], host: !!s.host })),
       spectators: [...this.conns.values()].filter((c) => c.seat == null).length,
     };
     for (const [ws, c] of this.conns) {

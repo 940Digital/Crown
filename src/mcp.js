@@ -452,9 +452,16 @@ export class RoomMcp {
     return false;
   }
   isSeen(seat, now) { return this.waits.has(seat) || now - (this.seen.get(seat) ?? -Infinity) < this.host.graceMs; }
+  // When the next player who counts as present will stop doing so, if nothing more is heard from them.
+  nextLapse(now) {
+    const { graceMs } = this.host;
+    return Math.min(Infinity, ...[...this.seen].filter(([s]) => s !== 'host' && this.isSeen(s, now)).map(([s, t]) => (this.waits.has(s) ? now : t) + graceMs));
+  }
   async touch(seat) {
     const now = Date.now();
+    const back = seat !== 'host' && !this.isSeen(seat, now);
     this.seen.set(seat, now);
+    if (back) this.host.scheduleFlush(); // browsers show who is here
     // At most one write per seat every 30 seconds.
     if (now - (this.seenSaved.get(seat) || 0) < Math.min(30000, this.host.graceMs / 4)) return;
     this.seenSaved.set(seat, now);
@@ -672,10 +679,10 @@ export class RoomMcp {
   }
   state(seat) {
     const room = this.room; const now = Date.now();
-    const live = new Set([...this.host.conns.values()].map((c) => c.seat));
+    const connected = this.host.connectedSeats(now);
     const base = {
       phase: this.phase, settings: room.settings, me: seat, seq: this.seq,
-      seats: room.seats.map((s, i) => ({ i, name: s.name, connected: live.has(i) || this.isSeen(i, now), host: !!s.host })),
+      seats: room.seats.map((s, i) => ({ i, name: s.name, connected: connected[i], host: !!s.host })),
     };
     if (!this.game) { this.shown(seat); return { ...base, chatCursor: this.seq }; }
     const v = this.game.view(seat);
@@ -739,18 +746,20 @@ export class RoomMcp {
   async fetch(req) {
     const { tool: name, args, token } = await req.json();
     // The room must already exist. Unlike a WebSocket visit, an MCP call never creates one.
-    if (!this.room) return Response.json({ data: fail('Room not found.') });
     const { auth } = DEFS[name];
+    const denied = () => Response.json({ auth: auth === 'host' ? 'That hostKey is not valid for this room.' : 'That seat token is not valid for this room.' });
+    // A caller with a token gets the same answer as for a bad token, so it can't tell which rooms exist.
+    if (!this.room) return token ? denied() : Response.json({ data: fail('Room not found.') });
     let seat = null;
     if (auth === 'host') {
-      if (!(await safeEqual(token, this.room.hostKey))) return Response.json({ auth: 'That hostKey is not valid for this room.' });
+      if (!(await safeEqual(token, this.room.hostKey))) return denied();
       await this.touch('host');
     } else if (auth === 'seat') {
-      seat = this.host.seatOf(token);
-      if (seat < 0) return Response.json({ auth: 'That seat token is not valid for this room.' });
+      seat = await this.host.seatOf(token);
+      if (seat < 0) return denied();
       await this.touch(seat);
-      seat = this.room ? this.host.seatOf(token) : -1;
-      if (seat < 0) return Response.json({ auth: 'That seat token is not valid for this room.' });
+      seat = await this.host.seatOf(token); // the seat may have moved meanwhile
+      if (seat < 0) return denied();
     }
     return Response.json({ data: await this.call(name, args, seat) });
   }

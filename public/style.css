@@ -198,7 +198,7 @@ input, textarea, select { font: inherit; color: var(--ink); }
 
 /* ---------- cards ---------- */
 .card {
-  width: 128px; min-width: 128px; height: 184px; border-radius: 10px; position: relative; overflow: hidden; text-align: left;
+  width: 128px; min-width: 128px; min-height: 184px; border-radius: 10px; position: relative; overflow: hidden; text-align: left;
   background: linear-gradient(180deg, var(--parch), var(--parch2)); color: var(--pink); border: 1px solid #8d7246;
   box-shadow: 0 6px 14px rgba(0, 0, 0, .45); display: flex; flex-direction: column; padding: 0; transition: transform .12s, box-shadow .12s;
 }
@@ -210,7 +210,7 @@ input, textarea, select { font: inherit; color: var(--ink); }
 .card .nm { font-family: var(--display); font-weight: 700; font-size: 14px; line-height: 1.12; padding: 7px 9px 0; color: #24160c; }
 .card .sig { color: var(--tc); display: grid; place-items: center; padding: 4px 0 2px; }
 .card .sig svg { width: 34px; height: 34px; }
-.card .tx { font-family: var(--serif); font-size: 12.6px; line-height: 1.2; padding: 0 9px; color: #3a2a1a; flex: 1; }
+.card .tx { font-family: var(--serif); font-size: 12.6px; line-height: 1.2; padding: 0 9px 6px; color: #3a2a1a; flex: 1 0 auto; }
 .card .hint { font-size: 10.5px; font-weight: 600; padding: 4px 8px; background: rgba(42, 28, 20, .08); color: #6a4a28; border-top: 1px solid rgba(141, 114, 70, .35); min-height: 22px; }
 .card.t-attack { --tc: var(--atk); }
 .card.t-skill { --tc: var(--skl); }
@@ -218,7 +218,7 @@ input, textarea, select { font: inherit; color: var(--ink); }
 .card.t-harm { --tc: var(--harm); background: linear-gradient(180deg, #e9dcef, #d3c0dc); }
 .card.t-role { --tc: var(--role); }
 .card.t-crown { --tc: #a87b25; background: linear-gradient(180deg, #fff2c4, #e6c36c); border-color: #f6dc95; box-shadow: 0 0 18px rgba(236, 200, 110, .35); }
-.card.big { width: 150px; min-width: 150px; height: 214px; }
+.card.big { width: 150px; min-width: 150px; min-height: 214px; }
 .card.big .nm { font-size: 17px; }
 .card.big .sig svg { width: 46px; height: 46px; }
 .card.big .tx { font-size: 13.6px; }
@@ -370,7 +370,7 @@ input, textarea, select { font: inherit; color: var(--ink); }
   .mtabs button { position: relative; display: grid; justify-items: center; align-content: center; gap: 2px; padding: 0; border: 0; border-top: 2px solid transparent; background: none; color: var(--muted); font-size: 11.5px; font-weight: 600; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   .mtabs button.on { color: var(--gold2); border-top-color: var(--gold); }
   .mtabs .ico { width: 21px; height: 21px; }
-  .mtabs .badge { position: absolute; top: 3px; left: calc(50% + 6px); min-width: 17px; padding: 0 5px; border-radius: 999px; background: var(--atk); color: #fff; font-size: 10px; line-height: 17px; font-weight: 700; white-space: nowrap; }
+  .mtabs .badge { position: absolute; top: 3px; left: calc(50% + 13px); min-width: 17px; padding: 0 4px; border-radius: 999px; background: var(--atk); color: #fff; font-size: 10px; line-height: 17px; font-weight: 700; white-space: nowrap; }
   .mtabs [data-mtab="hand"] .badge { background: var(--gold); color: #1b1108; }
   .mtabs .badge.new { animation: nudge 1.4s ease-in-out infinite; }
   @keyframes nudge { 50% { box-shadow: 0 0 0 5px rgba(212, 173, 85, .3); } }
@@ -381,12 +381,11 @@ input, textarea, select { font: inherit; color: var(--ink); }
   body:is([data-mtab="chat"], [data-mtab="log"]) #app { display: flex; flex-direction: column; height: calc(100vh - 52px - var(--sab)); height: calc(100dvh - 52px - var(--sab)); }
   body:is([data-mtab="chat"], [data-mtab="log"]) #main { flex: 1; min-height: 0; }
   body:is([data-mtab="chat"], [data-mtab="log"]) .game { height: 100%; padding: 0; }
-  .side { height: 100%; position: static; border: 0; border-radius: 0; grid-template-rows: minmax(0, 1fr) auto; }
-  .side .tabs { display: none; }
+  .side { height: 100%; position: static; border: 0; border-radius: 0; grid-template-rows: minmax(0, 1fr); }
+  .side .tabs, .sidefoot { display: none; } /* the bottom bar and the top bar have these */
   .side .btn.sm { min-height: 36px; }
   .filters { flex-wrap: nowrap; overflow-x: auto; }
   .filters button { flex: none; padding: 7px 12px; }
-  .sidefoot { padding: 8px 10px; }
 
   /* table */
   .felt, .felt.big { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: none; gap: 8px; padding: 10px; }
@@ -425,16 +424,21 @@ input, textarea, select { font: inherit; color: var(--ink); }
   .myrole { order: 1; gap: 4px; justify-items: stretch; }
   .myrole .state { max-width: none; }
   .myrole .chip { justify-self: center; }
-  .myrole .card.big { width: 100%; min-width: 0; height: auto; }
+  .myrole .card.big { width: 100%; min-width: 0; min-height: 0; }
   .myrole .card.facedown { height: 64px; }
   .myrole .card .sig, .myrole .card .hint { display: none; }
   .myrole .card .tx { padding-bottom: 8px; font-size: 14px; }
   .hand { scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; scroll-padding: 12px; min-height: 0; padding: 12px 4px 10px; overscroll-behavior-x: contain; }
   .hand .card { scroll-snap-align: start; touch-action: manipulation; }
-  .card { width: 116px; min-width: 116px; height: 172px; }
+  .card { width: 116px; min-width: 116px; min-height: 164px; }
+  .card .sig { display: none; }
+  .card .nm { font-size: 13px; padding: 5px 7px 2px; }
+  .card .tx { font-size: 12px; line-height: 1.12; padding: 0 7px 5px; }
+  .card .hint { font-size: 10px; line-height: 1.15; padding: 3px 7px; min-height: 0; }
+  .card .hint:empty { display: none; }
   .card.sel { outline: 2px solid var(--gold2); outline-offset: 1px; }
   #panel { position: sticky; bottom: calc(52px + var(--sab)); z-index: 5; min-width: 0; }
-  #panel .panel { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; max-height: max(230px, calc(100vh - 350px - var(--sat) - var(--sab))); max-height: max(230px, calc(100dvh - 350px - var(--sat) - var(--sab))); overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 -10px 24px rgba(0, 0, 0, .55); }
+  #panel .panel { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; max-height: max(230px, calc(100vh - 396px - var(--sat) - var(--sab))); max-height: max(230px, calc(100dvh - 396px - var(--sat) - var(--sab))); overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 -4px 10px rgba(0, 0, 0, .5); }
   #panel h3 { flex-wrap: wrap; gap: 4px 10px; font-size: 15px; position: sticky; top: -12px; z-index: 1; margin: -12px -12px 0; padding: 10px 12px 6px; background: var(--bg2); }
   #panel .btn { min-height: 44px; min-width: 0; }
   #panel .row .btn { flex: 1 1 calc(50% - 4px); }
@@ -445,7 +449,7 @@ input, textarea, select { font: inherit; color: var(--ink); }
   #panel [data-block] { flex-wrap: wrap; }
   .turnbar .btn { flex: 1 1 calc(50% - 4px); }
   .turnbar .grow { display: none; }
-  .turnbar #endturn { flex-basis: 100%; }
+  .turnbar #endturn { flex-basis: 100%; position: sticky; bottom: 0; z-index: 1; box-shadow: 0 0 0 6px var(--bg2); } /* in view even when the panel scrolls */
   .rolegrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .namegrid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
   .namegrid .btn { padding: 5px 6px; }
@@ -462,11 +466,6 @@ input, textarea, select { font: inherit; color: var(--ink); }
 }
 @media (max-width: 400px) {
   .top .who { display: none; }
-  .card { width: 104px; min-width: 104px; height: 156px; }
-  .card .sig { display: none; }
-  .card .nm { font-size: 13px; padding: 5px 7px 2px; }
-  .card .tx { font-size: 12px; line-height: 1.12; padding: 0 7px; overflow: hidden; }
-  .card .hint { font-size: 10px; line-height: 1.15; padding: 3px 7px; min-height: 0; }
-  .card .hint:empty { display: none; }
+  .card { width: 104px; min-width: 104px; min-height: 156px; }
   .rolegrid { grid-template-columns: repeat(2, 1fr); }
 }
