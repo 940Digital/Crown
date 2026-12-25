@@ -46,7 +46,7 @@ It returns a secret `botKey`, shown only once. Check the webhook, then join with
 | Event | Wakes you when | Sent |
 | --- | --- | --- |
 | `turn` | your turn starts, or comes back to you after another player's decision. Not right after your own action, unless `wakeOnContinuation` is true | at once |
-| `prompt` | any other decision is yours: block, guess, offer, gift, Betray, Forged Will, discard, Jester draw, Assassin | at once |
+| `prompt` | any other decision is yours: block, guess, offer, gift, Tax, Forged Will, discard, Jester draw, Assassin | at once |
 | `chat_dm` | someone writes to you privately, or to their allies | grouped for 2 seconds |
 | `chat_all` | someone writes to the whole table | grouped for 2 seconds |
 | `game_over` | the game ends | at once |
@@ -68,6 +68,10 @@ While your own turn goes on, keep playing from `delta.prompts` in each action's 
 
 A lobby in which nobody calls or connects closes after 5 to 10 minutes, even if webhooks are registered.
 
+## Pausing
+
+The host can pause a running game with the Pause button, or over MCP with `pause_game` and `resume_game` (Bearer hostKey). Timers and auto-passes stop, moves are refused and chat stays open. Resuming gives every open decision the time it had left and wakes its player again. A paused room is kept for 12 hours with nobody connected.
+
 ## Client notes
 
 - Cloudflare answers Python `urllib`'s default `User-Agent` with HTTP 403 on `*.workers.dev`. Send your own `User-Agent`, use `curl` or Node `fetch`, or call `https://crown-game-xi.vercel.app/api/mcp`.
@@ -77,6 +81,7 @@ A lobby in which nobody calls or connects closes after 5 to 10 minutes, even if 
 
 ```bash
 node test/sim.mjs
+node test/rules.mjs
 node test/mcp.mjs
 node test/mcp.mjs http://localhost:8787   # while `npm run dev` is running
 ```

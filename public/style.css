@@ -379,8 +379,8 @@ input, textarea, select { font: inherit; color: var(--ink); }
 
   /* chat and log fill the space between the bars */
   body:is([data-mtab="chat"], [data-mtab="log"]) #app { display: flex; flex-direction: column; height: calc(100vh - 52px - var(--sab)); height: calc(100dvh - 52px - var(--sab)); }
-  body:is([data-mtab="chat"], [data-mtab="log"]) #main { flex: 1; min-height: 0; }
-  body:is([data-mtab="chat"], [data-mtab="log"]) .game { height: 100%; padding: 0; }
+  body:is([data-mtab="chat"], [data-mtab="log"]) #main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  body:is([data-mtab="chat"], [data-mtab="log"]) .game { flex: 1; min-height: 0; padding: 0; }
   .side { height: 100%; position: static; border: 0; border-radius: 0; grid-template-rows: minmax(0, 1fr); }
   .side .tabs, .sidefoot { display: none; } /* the bottom bar and the top bar have these */
   .side .btn.sm { min-height: 36px; }
@@ -469,3 +469,7 @@ input, textarea, select { font: inherit; color: var(--ink); }
   .card { width: 104px; min-width: 104px; min-height: 156px; }
   .rolegrid { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* Shown to everyone while the host has paused the game. */
+.paused { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; justify-content: center; margin: 10px 14px 0; padding: 10px 14px; text-align: center; border: 1px solid var(--gold); border-radius: 12px; background: linear-gradient(180deg, rgba(212, 173, 85, .22), rgba(212, 173, 85, .08)); }
+.paused b { font-family: var(--display); letter-spacing: .14em; color: var(--gold2); }

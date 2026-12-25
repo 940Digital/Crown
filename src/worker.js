@@ -3,6 +3,7 @@
 //   Meta (single global):     the shared notepad, the editable rulebook and the private bot profiles.
 import { DurableObject } from 'cloudflare:workers';
 import { Game } from './engine.js';
+import { DEFAULT_MODE, MODES } from './cards.js';
 import { DEFAULT_RULEBOOK } from './rulebook.js';
 import { checkPolicy, handleMcp, RoomMcp, safeEqual } from './mcp.js';
 
@@ -11,6 +12,8 @@ const MAX_SEATS = 8;
 const seatCount = (room) => Math.min(MAX_SEATS, Math.max(MIN_SEATS, Number(room.settings.seats) || MIN_SEATS));
 // A room with nobody connected is wiped after this long. Long enough to survive a refresh or a dropped connection.
 const EMPTY_GRACE_SEC = 300;
+// A paused game waits this long instead, so that everyone can close the page during a break.
+const PAUSED_GRACE_SEC = 12 * 3600;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
 
@@ -183,6 +186,7 @@ export class GameRoom extends DurableObject {
   // ---- cleanup: every room keeps an alarm pending, so even a restart that drops
   // its sockets without a close event still ends with the empty room being wiped.
   get graceMs() { return Number(this.env.EMPTY_ROOM_GRACE_SEC || EMPTY_GRACE_SEC) * 1000; }
+  get emptyMs() { return this.room && this.room.pausedAt ? Math.max(this.graceMs, PAUSED_GRACE_SEC * 1000) : this.graceMs; }
   // The room has one alarm for four jobs: this cleanup, MCP auto-passes, webhook retries and the MCP keep-alive.
   // Always set it here, so that it goes off for whichever comes first.
   scheduleNextAlarm() {
@@ -201,7 +205,7 @@ export class GameRoom extends DurableObject {
   async markEmpty() {
     const now = Date.now();
     await this.ctx.storage.put('emptySince', now);
-    this.setCleanup(now + this.graceMs);
+    this.setCleanup(now + this.emptyMs);
     this.scheduleNextAlarm();
   }
   async alarm() {
@@ -218,7 +222,7 @@ export class GameRoom extends DurableObject {
     const since = await st.get('emptySince');
     // A room found empty with no record of when it emptied (a restart) still gets a full grace period.
     if (since == null) { await st.put('emptySince', now); this.setCleanup(now + this.graceMs); return; }
-    if (now - since < this.graceMs) { this.setCleanup(since + this.graceMs); return; }
+    if (now - since < this.emptyMs) { this.setCleanup(since + this.emptyMs); return; }
     await this.destroyRoom();
   }
   async destroyRoom() {
@@ -239,6 +243,7 @@ export class GameRoom extends DurableObject {
     return new Game(state, {
       responseMs: st.responseSec * 1000,
       turnMs: st.turnSec * 1000,
+      pausedAt: this.room.pausedAt,
       onChange: () => this.scheduleFlush(),
       onStable: (snap) => { this.lastStable = snap; this.saveSnap(snap); },
     });
@@ -272,7 +277,7 @@ export class GameRoom extends DurableObject {
       if (this.room) return json({ ok: false });
       const { code, hostKey } = await req.json();
       this.destroyed = false;
-      this.room = { code, hostKey, phase: 'lobby', seats: [], settings: { responseSec: 120, turnSec: 300, mode: 'classic', seats: 4 }, created: Date.now(), games: 0 };
+      this.room = { code, hostKey, phase: 'lobby', seats: [], settings: { responseSec: 120, turnSec: 300, mode: DEFAULT_MODE, seats: 4 }, created: Date.now(), games: 0 };
       await this.saveRoom();
       await this.markEmpty(); // nobody connected yet: wiped if the creator never shows up
       await this.meta('/rooms/add', { code }).catch((e) => console.error('room index error', e));
@@ -281,7 +286,7 @@ export class GameRoom extends DurableObject {
     if (url.pathname === '/mcp') return this.mcp.fetch(req); // before the line below: MCP calls never create a room
     if (!this.room) {
       this.destroyed = false;
-      this.room = { code: url.searchParams.get('code'), phase: 'lobby', seats: [], settings: { responseSec: 120, turnSec: 300, mode: 'classic', seats: 4 }, created: Date.now(), games: 0 };
+      this.room = { code: url.searchParams.get('code'), phase: 'lobby', seats: [], settings: { responseSec: 120, turnSec: 300, mode: DEFAULT_MODE, seats: 4 }, created: Date.now(), games: 0 };
       await this.saveRoom();
     }
     const pair = new WebSocketPair();
@@ -356,7 +361,7 @@ export class GameRoom extends DurableObject {
     const r = Math.round(Number(m.responseSec)); const tt = Math.round(Number(m.turnSec));
     if (r >= 15 && r <= 600) room.settings.responseSec = r;
     if (tt >= 30 && tt <= 1800) room.settings.turnSec = tt;
-    if (m.mode === 'classic' || m.mode === 'market') room.settings.mode = m.mode;
+    if (typeof m.mode === 'string' && Object.hasOwn(MODES, m.mode)) room.settings.mode = m.mode;
     if (m.seats != null) {
       const n = Number(m.seats);
       if (!Number.isInteger(n) || n < MIN_SEATS || n > MAX_SEATS) return `Pick ${MIN_SEATS} to ${MAX_SEATS} seats.`;
@@ -383,10 +388,24 @@ export class GameRoom extends DurableObject {
     this.scheduleFlush();
     return null;
   }
+  // Stop or restart every timer. The pause is saved with the room, so it survives a restart of the server.
+  async setPaused(on) {
+    const { room, game } = this;
+    if (room.phase !== 'playing' || !game) return 'No game is running.';
+    const e = on ? game.pause() : game.resume();
+    if (e) return e;
+    room.pausedAt = game.pausedAt;
+    if (!on) this.setCleanup(Date.now() + this.graceMs); // the long wait for an empty room ends with the pause
+    this.scheduleNextAlarm();
+    await this.saveRoom();
+    this.scheduleFlush();
+    return null;
+  }
   async openNewGame() {
     const room = this.room;
     if (room.phase !== 'over') return 'The current game is still running.';
     room.phase = 'lobby';
+    room.pausedAt = null;
     this.game = null;
     this.mcp.gameClosed();
     await this.ctx.storage.delete('snap:n');
@@ -473,6 +492,12 @@ export class GameRoom extends DurableObject {
         if (e) return err(e);
         return;
       }
+      case 'pause': {
+        if (!this.isHost(conn)) return err('Only the host can pause the game.');
+        const e = await this.setPaused(!!m.on);
+        if (e) return err(e);
+        return;
+      }
       case 'newGame': {
         if (room.phase !== 'over') return err('The current game is still running.');
         if (!this.isHost(conn)) return err('Only the host can open a new game.');
@@ -550,7 +575,7 @@ export class GameRoom extends DurableObject {
     const lapse = this.conns.size ? this.mcp.nextLapse(now) : Infinity;
     if (lapse < Infinity) this.presenceTimer = setTimeout(() => this.scheduleFlush(), lapse - now);
     const roomInfo = {
-      code: room.code, phase: room.phase, settings: room.settings, games: room.games,
+      code: room.code, phase: room.phase, settings: room.settings, games: room.games, pausedAt: room.pausedAt ?? null,
       seats: room.seats.map((s, i) => ({ name: s.name, connected: connected[i], host: !!s.host })),
       spectators: [...this.conns.values()].filter((c) => c.seat == null).length,
     };

@@ -16,9 +16,10 @@ export const ROLE_INFO = {
 
 // Game modes. The host picks one in the lobby before the game starts.
 export const MODES = {
-  classic: { name: 'Classic', text: 'The original rules: alliances, Pact and Forced Favor, and Betray to stab an ally.' },
-  market: { name: 'Black Market', text: 'No alliances. On your turn you can give cards to anyone. The receiver can Betray the giver.' },
+  market: { name: 'Black Market', text: 'No alliances. On your turn you can offer cards to anyone, face down.' },
+  classic: { name: 'Classic', text: 'The original rules: alliances, Pact, Trust Alliance and Forced Favor.' },
 };
+export const DEFAULT_MODE = 'market';
 const CLASSIC_ONLY = ['pact', 'forcedFavor', 'trustAlliance', 'allianceAttack'];
 const MARKET_ONLY = ['stiffArm', 'mistrust'];
 export const inMode = (key, mode) => (mode === 'market' ? !CLASSIC_ONLY.includes(key) : !MARKET_ONLY.includes(key));
@@ -26,16 +27,14 @@ export const inMode = (key, mode) => (mode === 'market' ? !CLASSIC_ONLY.includes
 // type: attack | skill | defense | harm
 export const CARDS = {
   strike: { name: 'Strike', type: 'attack', count: 2, text: 'Attack another player.' },
-  betray: { name: 'Betray', type: 'attack', count: 1, text: 'End an alliance by attacking that ally. The alliance ends even if blocked.',
-    marketText: 'When someone gives you cards, attack them in return.' },
   poisonBlade: { name: 'Poison Blade', type: 'attack', count: 1, text: 'Pair with one attack card. That attack kills without a guess. Can be blocked. Cannot kill the Knight.' },
   allianceAttack: { name: 'Alliance Attack', type: 'attack', count: 1, text: 'Attack a player and each of their allies.' },
   ravage: { name: 'Ravage', type: 'attack', count: 1, text: 'Reveal your role, then make 3 attacks, spread however you like.' },
 
   misdirect: { name: 'Misdirect', type: 'skill', count: 2, text: 'Two players swap hands, or you swap hands with another player.' },
   banish: { name: 'Banish', type: 'skill', count: 1, text: 'Another player skips their next turn.' },
-  expose: { name: 'Expose', type: 'skill', count: 1, text: "Reveal another player's role." },
-  spy: { name: 'Spy', type: 'skill', count: 1, text: "Look at another player's hand." },
+  expose: { name: 'Expose', type: 'skill', count: 1, text: "Learn another player's role: reveal it to everyone, or see it privately." },
+  spy: { name: 'Spy', type: 'skill', count: 1, text: "Look at another player's hand: show it to everyone, or see it privately." },
   foresight: { name: 'Foresight', type: 'skill', count: 1, text: 'Look at the top 5 cards of the action deck.' },
   forgedWill: { name: 'Forged Will', type: 'skill', count: 1, text: 'When another player dies, play this to take their hand. If you die holding it, you keep your hand.' },
   strategize: { name: 'Strategize', type: 'skill', count: 1, text: 'Discard your hand and draw up to a full hand.' },
@@ -46,6 +45,8 @@ export const CARDS = {
   ambush: { name: 'Ambush', type: 'skill', count: 1, text: 'Take one random card from every other player (allies excepted) and discard it.' },
   steal: { name: 'Steal', type: 'skill', count: 2, text: 'Name a card and ask a player for it. If they do not have it, take a random card. Cannot be blocked.' },
   shatter: { name: 'Shatter', type: 'skill', count: 1, text: 'Another player discards all their defense cards. Cannot be blocked.' },
+  tax: { name: 'Tax', type: 'skill', count: 1, text: 'Every other player must give you a card of their choice. Cannot be blocked.' },
+  grandPlan: { name: 'Grand Plan', type: 'skill', count: 1, text: 'Draw five cards. You can play them this turn, but must discard down to your hand limit at the end of it.' },
   purity: { name: 'Purity', type: 'skill', count: 1, text: 'Discard to draw two cards. While held, harm cards cannot affect you and you may discard them.' },
 
   guard: { name: 'Guard', type: 'defense', count: 2, text: 'Block a card or ability aimed at you.' },
@@ -69,5 +70,5 @@ export const CARD_KEYS = Object.keys(CARDS);
 export const ACTION_KEYS = CARD_KEYS.filter((k) => !['harm', 'crown'].includes(CARDS[k].type));
 export const HARM_KEYS = CARD_KEYS.filter((k) => CARDS[k].type === 'harm');
 
-export const cardText = (key, mode) => (CARDS[key] ? (mode === 'market' && CARDS[key].marketText) || CARDS[key].text : '');
+export const cardText = (key) => (CARDS[key] ? CARDS[key].text : '');
 export const roleInfo = (role, mode) => (mode === 'market' && ROLE_INFO[role] && ROLE_INFO[role].market) || ROLE_INFO[role];

@@ -2,14 +2,15 @@
 // The host (Durable Object or test harness) creates a Game, calls run(), forwards player
 // responses to respond(), and sends each player view(p).
 
-import { ROLES, CARDS, ACTION_KEYS, HARM_KEYS, inMode } from './cards.js';
+import { ROLES, CARDS, ACTION_KEYS, HARM_KEYS, DEFAULT_MODE, MODES, inMode } from './cards.js';
 
 export class GameOver extends Error {}
 
 const P = (i) => `[[p:${i}]]`;
 const C = (k) => `[[c:${k}]]`;
 const R = (r) => `[[r:${r}]]`;
-const ATTACKS = ['strike', 'betray', 'allianceAttack', 'ravage'];
+const ATTACKS = ['strike', 'allianceAttack', 'ravage'];
+const PAUSED = 'The game is paused. Wait for the host to resume it.';
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 export class Game {
@@ -23,14 +24,15 @@ export class Game {
     this.onStable = opts.onStable || (() => {});
     this.waiters = new Map();
     this.running = false;
+    this.pausedAt = opts.pausedAt ?? null; // while set, the clock stands still at this moment
     if (state.crown && state.crown.id == null) {
       const h = state.crown.holder;
       state.cards.cr = 'crown';
       state.crown = { id: 'cr', center: h == null };
       if (h != null && state.players[h]) state.players[h].hand.push('cr');
     }
-    // Intercept was retired (2026-11-13): drop any copies from older saves.
-    const gone = Object.keys(state.cards).filter((id) => state.cards[id] === 'intercept');
+    // Intercept and Betray were retired: drop any copies from older saves.
+    const gone = Object.keys(state.cards).filter((id) => ['intercept', 'betray'].includes(state.cards[id]));
     if (gone.length) {
       const keep = (arr) => arr.filter((id) => !gone.includes(id));
       for (const pl of state.players) pl.hand = keep(pl.hand);
@@ -40,9 +42,9 @@ export class Game {
   }
 
   // ---------- setup ----------
-  static newState(names, seed = Date.now(), { mode = 'classic' } = {}) {
+  static newState(names, seed = Date.now(), { mode = DEFAULT_MODE } = {}) {
     const s = {
-      v: 1, mode: mode === 'market' ? 'market' : 'classic', rng: (seed >>> 0) || 1, n: names.length, players: [], cards: {}, actionDeck: [], discard: [],
+      v: 1, mode: Object.hasOwn(MODES, mode) ? mode : DEFAULT_MODE, rng: (seed >>> 0) || 1, n: names.length, players: [], cards: {}, actionDeck: [], discard: [],
       roleDeck: [], deadRoles: [], limbo: [], alliances: [], crown: { id: 'cr', center: true }, kingDead: false,
       turn: null, log: [], chat: [], prompts: [], winner: null, seq: 1, logSeq: 1,
     };
@@ -167,7 +169,7 @@ export class Game {
   // ---------- prompts ----------
   ask(p, prompt, def, ms = this.opts.responseMs) {
     const id = 'q' + this.s.seq++;
-    const pr = { id, player: p, deadline: this.now() + ms, ...prompt };
+    const pr = { id, player: p, deadline: this.clock() + ms, ...prompt };
     this.s.prompts.push(pr);
     return new Promise((resolve) => {
       const finish = (resp) => {
@@ -178,17 +180,43 @@ export class Game {
         resolve(resp);
         this.changed();
       };
-      const timer = this.setTimer(() => {
+      const expire = () => {
         if (!this.waiters.has(id)) return;
         if (pr.type !== 'turn') this.log(`${P(p)} ran out of time.`, { kind: 'info' });
         finish({ ...def, timedOut: true });
-      }, ms);
-      this.waiters.set(id, { finish, timer, pr });
+      };
+      this.waiters.set(id, { finish, expire, timer: this.pausedAt == null ? this.setTimer(expire, ms) : null, pr });
       this.changed();
     });
   }
 
+  // ---------- pause ----------
+  // Deadlines are measured on this clock, which stops while the game is paused.
+  clock() { return this.pausedAt ?? this.now(); }
+  pause() {
+    if (this.s.winner) return 'The game is over.';
+    if (this.pausedAt != null) return 'The game is already paused.';
+    this.pausedAt = this.now();
+    for (const w of this.waiters.values()) { this.clearTimer(w.timer); w.timer = null; }
+    this.log('The host paused the game. All timers are stopped.', { kind: 'info' });
+    return null;
+  }
+  // Every open decision gets back exactly the time it had left.
+  resume() {
+    if (this.pausedAt == null) return 'The game is not paused.';
+    const now = this.now();
+    const shift = now - this.pausedAt;
+    this.pausedAt = null;
+    for (const w of this.waiters.values()) {
+      w.pr.deadline += shift;
+      w.timer = this.setTimer(w.expire, Math.max(0, w.pr.deadline - now));
+    }
+    this.log('The host resumed the game.', { kind: 'info' });
+    return null;
+  }
+
   respond(p, id, resp) {
+    if (this.pausedAt != null) return PAUSED;
     const w = this.waiters.get(id);
     if (!w) return 'That decision is no longer open.';
     if (w.pr.player !== p) return 'That decision belongs to another player.';
@@ -216,10 +244,7 @@ export class Game {
       case 'jesterDraw': return r.source === 'deck' || (r.source === 'discard' && this.s.discard.length) ? null : 'Pick deck or discard pile.';
       case 'assassin': return r.target == null || pr.options.includes(r.target) ? null : 'Pick a valid target.';
       case 'giftOffer': return typeof r.accept === 'boolean' ? null : 'Accept or reject the gift.';
-      case 'betray':
-        if (r.card != null && !pr.options.includes(r.card)) return 'You cannot Betray with that.';
-        if (r.blade != null && (r.card == null || !pr.blades.includes(r.blade))) return 'You cannot add that blade.';
-        return null;
+      case 'tax': return pr.options.includes(r.card) ? null : 'Pick a card from your hand to give.';
       default: return 'Unknown decision.';
     }
   }
@@ -424,7 +449,6 @@ export class Game {
     if (key === 'crown') return s.roleDeck.length ? 'The Crown can only be played once the role deck is empty.' : 'Use the Play the Crown button.';
     if (def.type === 'defense') return 'Defense cards are played when something is aimed at you.';
     if (key === 'forgedWill') return 'Forged Will is played when another player dies.';
-    if (key === 'betray' && this.market) return 'In Black Market, Betray is played when someone gives you cards.';
     if (key === 'poisonBlade') return 'Poison Blade is paired with an attack. Play an attack card and add the blade.';
     if (def.type === 'harm' && key !== 'frenzy') return key === 'plague' ? 'Use the Plague options to resolve it.' : 'Harm cards cannot be played.';
     if (a.blade != null) {
@@ -433,10 +457,14 @@ export class Game {
     }
     const T = (t) => this.canTarget(p, t);
     switch (key) {
-      case 'strike': case 'allianceAttack': case 'banish': case 'spy': case 'shatter':
+      case 'strike': case 'allianceAttack': case 'banish': case 'shatter':
         return T(a.target) ? null : 'Pick a non-allied player.';
-      case 'betray': return this.allied(p, a.target) ? null : 'Betray must target one of your allies.';
-      case 'expose': return T(a.target) && !this.pl(a.target).revealed ? null : 'Pick a non-allied player whose role is hidden.';
+      case 'spy': case 'expose':
+        // Left out, the mode is what the card did before there was a choice: a private Spy, a public Expose.
+        if (a.mode != null && !['public', 'private'].includes(a.mode)) return 'Show it to everyone (public) or only to you (private)?';
+        if (key === 'spy') return T(a.target) ? null : 'Pick a non-allied player.';
+        return T(a.target) && !this.pl(a.target).revealed ? null : 'Pick a non-allied player whose role is hidden.';
+      case 'tax': return this.taxPayers(p).length ? null : 'Nobody has a card to give you.';
       case 'ravage': {
         if (!Array.isArray(a.targets) || a.targets.length !== 3 || !a.targets.every(T)) return 'Pick three attacks (non-allied players, repeats allowed).';
         if (a.blade != null && ![0, 1, 2].includes(a.bladeIndex)) return 'Pick which attack the blade goes on.';
@@ -470,7 +498,7 @@ export class Game {
       case 'steal':
         if (!T(a.target) || !this.pl(a.target).hand.length) return 'Pick a non-allied player who has cards.';
         return CARDS[a.name] ? null : 'Name a card.';
-      case 'foresight': case 'strategize': case 'ambush': case 'purity': case 'frenzy': return null;
+      case 'foresight': case 'strategize': case 'ambush': case 'grandPlan': case 'purity': case 'frenzy': return null;
       default: return 'That card cannot be played.';
     }
   }
@@ -480,7 +508,7 @@ export class Game {
     const tg = this.living().filter((t) => this.canTarget(p, t));
     switch (key) {
       case 'strike': case 'allianceAttack': case 'banish': case 'spy': case 'shatter': case 'ravage': case 'misdirect': return tg.length > 0;
-      case 'betray': return !this.market && this.allies(p).length > 0;
+      case 'tax': return this.taxPayers(p).length > 0;
       case 'expose': return tg.some((t) => !this.pl(t).revealed);
       case 'pact': case 'trustAlliance': return tg.length > 0 || this.allies(p).some((a) => this.canEnd(p, a));
       case 'forcedFavor': return tg.length > 0 || this.allies(p).some((a) => this.canEnd(p, a));
@@ -491,7 +519,7 @@ export class Game {
         return pool.some((x) => x !== id && this.pl(p).hand.includes(x) && ATTACKS.includes(this.key(x)) && this.playableAtAll(p, x));
       }
       case 'forgedWill': return false;
-      case 'usurp': case 'foresight': case 'strategize': case 'ambush': case 'purity': return true;
+      case 'usurp': case 'foresight': case 'strategize': case 'ambush': case 'grandPlan': case 'purity': return true;
       default: return false;
     }
   }
@@ -611,11 +639,6 @@ export class Game {
           this.log(`${P(p)} plays ${C('strike')}${blade} on ${P(a.target)}.`, { kind: 'attack' });
           await this.attack(p, a.target, { cards: used, blade: a.blade != null, label: C('strike') });
           break;
-        case 'betray':
-          this.log(`${P(p)} plays ${C('betray')}${blade} on their ally ${P(a.target)}.`, { kind: 'attack' });
-          this.endAlliance(p, a.target, 'Betrayal');
-          await this.attack(p, a.target, { cards: used, blade: a.blade != null, label: C('betray') });
-          break;
         case 'allianceAttack': {
           const targets = [a.target, ...this.allies(a.target).filter((x) => x !== p && !this.allied(p, x))];
           this.log(`${P(p)} plays ${C('allianceAttack')}${blade} on ${P(a.target)}${targets.length > 1 ? ` and their allies ${targets.slice(1).map(P).join(', ')}` : ''}.`, { kind: 'attack' });
@@ -664,18 +687,25 @@ export class Game {
           break;
         }
         case 'expose': {
-          this.log(`${P(p)} plays ${C('expose')} on ${P(a.target)}.`, { kind: 'skill' });
+          const open = a.mode !== 'private';
+          const how = open ? ' (shown to everyone)' : ' (seen privately)';
+          this.log(`${P(p)} plays ${C('expose')} on ${P(a.target)}${how}.`, { kind: 'skill' });
           const life2 = this.pl(a.target).lives;
-          const b = await this.blockWindow(p, a.target, { label: C('expose'), cards: used });
-          if (b.blocked || this.pl(a.target).lives !== life2) break;
-          this.reveal(a.target, 'Exposed');
+          const b = await this.blockWindow(p, a.target, { label: C('expose') + how, cards: used });
+          if (b.blocked || !ok() || this.pl(a.target).lives !== life2) break;
+          if (open) this.reveal(a.target, 'Exposed'); else this.peek(p, a.target, 'role');
           break;
         }
         case 'spy': {
-          this.log(`${P(p)} plays ${C('spy')} on ${P(a.target)}.`, { kind: 'skill' });
-          const b = await this.blockWindow(p, a.target, { label: C('spy'), cards: used });
+          const open = a.mode === 'public';
+          const how = open ? ' (shown to everyone)' : ' (seen privately)';
+          this.log(`${P(p)} plays ${C('spy')} on ${P(a.target)}${how}.`, { kind: 'skill' });
+          const b = await this.blockWindow(p, a.target, { label: C('spy') + how, cards: used });
           if (b.blocked || !ok()) break;
-          this.peek(p, a.target, 'hand');
+          if (open) {
+            const { hand } = this.pl(a.target);
+            this.log(`Everyone sees ${P(a.target)}'s hand: ${hand.length ? this.cardList(hand) : 'empty'}.`, { kind: 'skill' });
+          } else this.peek(p, a.target, 'hand');
           break;
         }
         case 'foresight': {
@@ -777,6 +807,31 @@ export class Game {
           this.log(`${P(p)} plays ${C('shatter')} on ${P(a.target)}${ds.length ? `, who discards ${this.cardList(ds)}` : ', who had no defense cards'}. Shatter cannot be blocked.`, { kind: 'skill' });
           break;
         }
+        case 'tax': {
+          const payers = this.taxPayers(p);
+          this.log(`${P(p)} plays ${C('tax')}. ${payers.map(P).join(', ')} must each give them a card. Tax cannot be blocked.`, { kind: 'skill' });
+          // Everyone chooses at the same time. Running out of time gives a random card, the Crown only if there is nothing else.
+          const paid = await Promise.all(payers.map(async (t) => {
+            const options = [...this.pl(t).hand];
+            const spare = this.noCrown(options);
+            const r = await this.ask(t, { type: 'tax', from: p, options }, { card: this.shuffle(spare.length ? spare : options)[0] });
+            return { t, id: r.card };
+          }));
+          for (const { t, id: c } of paid) {
+            this.removeFromHand(t, [c]);
+            this.log(`You gave ${P(p)}: ${C(this.key(c))}.`, { vis: [t], kind: 'private' });
+            this.log(`${P(t)} gave you: ${C(this.key(c))}.`, { vis: [p], kind: 'private' });
+          }
+          this.log(`${P(p)} collects ${paid.length} card${paid.length === 1 ? '' : 's'}.`, { kind: 'skill' });
+          // Whoever pays with the Poison Cup is the killer.
+          const cup = paid.find((x) => this.key(x.id) === 'poisonCup');
+          await this.receive(p, paid.map((x) => x.id), { from: cup ? cup.t : null });
+          break;
+        }
+        case 'grandPlan':
+          this.log(`${P(p)} plays ${C('grandPlan')} to draw five cards.`, { kind: 'skill' });
+          this.drawCards(p, 5);
+          break;
         case 'purity':
           this.log(`${P(p)} plays ${C('purity')} to draw two cards.`, { kind: 'skill' });
           this.toDiscard([id]);
@@ -795,6 +850,8 @@ export class Game {
       if (left.length) this.toDiscard(left);
     }
   }
+
+  taxPayers(p) { return this.living().filter((t) => t !== p && this.pl(t).hand.length); }
 
   // ---------- Black Market gifts ----------
   giftCheck(p, a) {
@@ -831,23 +888,6 @@ export class Game {
     if (this.hasAbility(to, 'Diplomat')) {
       this.log(`${P(to)} (${R('Diplomat')}) draws a card for the gift.`, { kind: 'ability' });
       this.drawCards(to, 1);
-    }
-    // The receiver may Betray the giver. They are always asked, even without the card, so a pause gives nothing away.
-    const T = this.pl(to);
-    const bets = T.hand.filter((id) => this.key(id) === 'betray');
-    const blades = T.hand.filter((id) => this.key(id) === 'poisonBlade');
-    const canBetray = this.alive(p) && bets.length > 0;
-    const br = this.alive(p) ? await this.ask(to, { type: 'betray', from: p, options: canBetray ? bets : [], blades: canBetray ? blades : [], stagger: this.staggered(to) && !T.revealed }, { card: null }) : { card: null };
-    // Betray: the receiver attacks the giver in return.
-    if (br.card != null && this.alive(to) && this.alive(p) && T.hand.includes(br.card) && this.key(br.card) === 'betray') {
-      const used = [br.card];
-      const blade = br.blade != null && T.hand.includes(br.blade) && this.key(br.blade) === 'poisonBlade';
-      if (blade) used.push(br.blade);
-      this.removeFromHand(to, used); s.limbo.push(...used);
-      if (this.staggered(to) && !T.revealed) this.reveal(to, 'forced by Stagger');
-      this.log(`${P(to)} answers the gift with ${C('betray')}${blade ? ` and ${C('poisonBlade')}` : ''} on ${P(p)}.`, { kind: 'attack' });
-      try { await this.attack(to, p, { cards: used, blade, label: C('betray') }); }
-      finally { const left = used.filter((x) => s.limbo.includes(x)); if (left.length) this.toDiscard(left); }
     }
     // A gift that pushes you over your hand limit means discarding now, unless you are the Diplomat.
     if (this.alive(to) && !this.hasAbility(to, 'Diplomat') && this.handSize(to) > this.limit(to)) await this.discardDown(to, 'gift');
@@ -1189,6 +1229,7 @@ export class Game {
   allyGive(p, cards) {
     const s = this.s;
     if (s.winner || !s.turn) return 'The game is not running.';
+    if (this.pausedAt != null) return PAUSED;
     const to = s.turn.player;
     const idle = s.prompts.length === 1 && s.prompts[0].type === 'turn' && s.prompts[0].player === to;
     if (!idle) return 'You can trade only while your ally is choosing their next move.';
@@ -1233,7 +1274,6 @@ export class Game {
     if (key === 'crown') return this.s.roleDeck.length ? 'Play it to win once the role deck is empty.' : 'Play it now to win.';
     if (def.type === 'defense') return 'Held for blocking.';
     if (key === 'forgedWill') return 'Waits for a death.';
-    if (key === 'betray' && this.market) return 'Waits for someone to give you cards.';
     if (key === 'poisonBlade') return this.playableAtAll(p, id) ? 'Add it to an attack card.' : 'Needs an attack card.';
     if (def.type === 'harm') {
       if (key === 'frenzy') return this.purity(p) ? 'Purity: you may discard it.' : 'Must be played this turn.';

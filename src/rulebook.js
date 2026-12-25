@@ -35,8 +35,11 @@ An attack targets one player. The target may **block before the attack takes eff
 ## Blocking
 Defense cards cancel any card or ability aimed at you **before it takes effect**, not just attacks. Cards marked "cannot be blocked" and all harm cards cannot be blocked. You always get the chance to respond (even with no defense cards) so nobody can read your hand from a pause. Each response window lasts 120 seconds and then passes automatically.
 
+## Taking a break
+The host can **pause** the game at any time. Every timer stops and nobody can make a move, but chat stays open. When the host resumes, each open decision has exactly the time it had left.
+
 ## Alliances
-Some skill and role cards create an alliance between two players. For each alliance you draw an extra card at the end of your turn, and you cannot harm or be harmed by your ally (Betray is the exception). Alliances are made and broken only with cards and abilities. An alliance ends when either ally dies.
+Some skill and role cards create an alliance between two players. For each alliance you draw an extra card at the end of your turn, and you cannot harm or be harmed by your ally. Alliances are made and broken only with cards and abilities. An alliance ends when either ally dies.
 
 ## The Crown
 The Crown sits face up in the center at the start of the game. It belongs to no deck. Once someone takes it, it is **a card held face down in their hand**: nobody is told who has it. It moves like any other card.
@@ -48,7 +51,7 @@ The Crown sits face up in the center at the start of the game. It belongs to no 
 - **Forged Will:** if you die holding the Crown and your own Forged Will, you keep your hand, Crown included. If another player plays Forged Will when you die, they take your hand, Crown included.
 - **If nobody takes the hand with Forged Will, your killer takes the Crown.** If there is no killer, it returns to the center.
 - The Crown cannot be discarded (not by Strategize, Plague, Frenzy, Ambush or the end-of-turn discard). If it puts you over your hand limit, discard other cards instead.
-- The Crown **can be given away**: trade it to an ally, or hand it over with Forced Favor. It counts toward your hand limit like any card.
+- The Crown **can be given away**: trade it to an ally, hand it over with Forced Favor, or pay a Tax with it. It counts toward your hand limit like any card.
 - Whoever holds the Crown can kill the Knight.
 - Once the role deck is empty, the Crown holder can **play the Crown on their turn to win**.
 - **If the King has not been killed when the role deck runs out, the King wins immediately.** No Crown needed.
@@ -85,20 +88,19 @@ Harm cards cannot be blocked and cannot be discarded in the discard step. They o
 - **Plague:** (Must be played during your turn.) Either discard your entire hand, or reveal your role and give Plague to another player. If your role is already revealed, just discard Plague.
 - **Frenzy:** (Must be played during your turn.) Discard all your defense and harm cards (Frenzy included), then play every attack and skill card in your hand. Cards with no legal play are discarded.
 
-**The action deck has 28 cards** in Classic: 6 attack, 17 skill and 5 defense. In Black Market it has 25 (the alliance cards come out and Stiff Arm goes in). It is the same size at every table.
+**The action deck has 29 cards** in Classic: 5 attack, 19 skill and 5 defense. In Black Market it has 26 (the alliance cards come out and Stiff Arm goes in). It is the same size at every table.
 
-## Attack cards (6)
+## Attack cards (5)
 - **Strike (x2):** Attack another player.
-- **Betray:** End an alliance by attacking that ally. The alliance ends even if the attack is blocked. Works on any alliance you are in, including a forced one.
 - **Poison Blade:** Pair with one attack card. That attack kills without a guess. It can still be blocked, and it cannot kill the Knight.
 - **Alliance Attack:** Attack a player and each of their allies (one attack each).
 - **Ravage:** Reveal your role, then make 3 attacks. You may spread them across several players.
 
-## Skill cards (17)
+## Skill cards (19)
 - **Misdirect (x2):** Two players swap hands, or you swap hands with another player.
 - **Banish:** Another player skips their next turn (including their draw).
-- **Expose:** Reveal another player's role.
-- **Spy:** Look at another player's hand.
+- **Expose:** Learn another player's role. Choose when you play it: reveal the role to everyone, or see it privately. Seen privately, it stays hidden from the rest of the table.
+- **Spy:** Look at another player's hand. Choose when you play it: show the hand to everyone, or see it privately.
 - **Foresight:** Look at the top 5 cards of the action deck.
 - **Forged Will:** When another player dies, play this to take their hand. If you die holding this card, you keep your hand (Forged Will is used up).
 - **Strategize:** Discard your hand and draw up to a full hand.
@@ -109,6 +111,8 @@ Harm cards cannot be blocked and cannot be discarded in the discard step. They o
 - **Ambush:** Take one random card from every other player (allies excepted) and discard it.
 - **Steal (x2):** Name a card and ask a player for it. If they have it, they must give it to you. If not, take a random card from their hand. Cannot be blocked.
 - **Shatter:** Another player discards all their defense cards. Cannot be blocked.
+- **Tax:** Every other player must give you a card of their choice, all at the same time. Cannot be blocked. Any card will do, the Crown and harm cards included, so a Poison Cup kills you and whoever paid with it is your killer. Allies pay too. Players with no cards pay nothing.
+- **Grand Plan:** Draw five cards from the action deck. You can play them this turn, but you must discard back down to your hand limit at the end of it.
 - **Purity:** Play it to discard it and draw two cards. While it is in your hand you are unaffected by harm cards (Poison Cup cannot kill you, Load and Stagger do nothing, Plague and Frenzy are not forced) and you may discard harm cards.
 
 ## Defense cards (5)
@@ -119,22 +123,20 @@ Play when a card or ability is aimed at you, before it takes effect.
 - **Deflect:** Block it, and take the card they used against you.
 
 ## Black Market mode
-The host can switch the room to **Black Market** in the lobby before the game starts. Everything above applies, with these changes:
+This is the mode every new room starts in. The host can switch between **Black Market** and Classic in the lobby before the game starts. Everything above applies, with these changes:
 - **No alliances.** Pact, Forced Favor, Trust Alliance and Alliance Attack are taken out of the deck. You draw 1 card at the end of your turn.
 - **Gifts.** At any time during your turn you can give one or more cards to any other player. Harm cards cannot be given (the Crown can). The receiver sees only how many cards are offered and may **reject** the gift, which sends the cards back. Only once they accept do they see the cards.
 - **Over the limit.** If an accepted gift puts the receiver over their hand limit, they discard down right away (harm cards and the Crown still cannot be discarded). The revealed Diplomat is the exception.
-- **Betray** changes: when someone gives you cards and you accept, you may play Betray to attack the giver in return. It can carry a Poison Blade. You cannot play Betray any other way.
 - **Diplomat** changes: no active ability. While revealed, whenever you accept a gift you draw one more card from the action deck, and you only discard down to your hand limit at the end of your own turn.
-- After every accepted gift the receiver always gets a Betray window, even without the card, so a pause never shows who holds what.
 
 New cards (Black Market only):
-- **Stiff Arm** (defense): Block a player's card and end their turn. If you Stiff Arm something played outside its owner's turn (a Betray, a Counterattack, the Assassin), it is simply blocked.
-- **Mistrust** (harm, shuffled into the role deck): While you hold it you cannot give cards or be given cards. Steal, Misdirect, Forged Will and Deflect still work. Purity cancels it.
+- **Stiff Arm** (defense): Block a player's card and end their turn. If you Stiff Arm something played outside its owner's turn (a Counterattack, the Assassin), it is simply blocked.
+- **Mistrust** (harm, shuffled into the role deck): While you hold it you cannot give cards or be given cards. Steal, Tax, Misdirect, Forged Will and Deflect still work. Purity cancels it.
 
 ## Table rulings
-- Allies cannot target each other with harmful cards or abilities (Betray excepted). Ambush and Alliance Attack skip your own allies.
+- Allies cannot target each other with harmful cards or abilities. Ambush and Alliance Attack skip your own allies.
 - Harm cards cannot be traded between allies. The Crown can.
-- Hands, Spy results, Foresight and Steal's random card are private to the players involved. Everyone sees that the action happened.
+- Hands, private Spy and Expose results, Tax payments, Foresight and Steal's random card are private to the players involved. Everyone sees that the action happened.
 - When anyone dies, every player is given the chance to play Forged Will, so a pause never gives away who holds it.
 - If a hidden King kills a Knight, the King is revealed as proof.
 `;
