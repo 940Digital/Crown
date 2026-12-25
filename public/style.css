@@ -323,7 +323,7 @@ input, textarea, select { font: inherit; color: var(--ink); }
 .notearea { width: 100%; min-height: 90px; background: #120b0d; border: 1px solid var(--line2); border-radius: 8px; padding: 10px; resize: vertical; }
 .discardview { display: flex; flex-wrap: wrap; gap: 8px; }
 
-#toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 60; width: min(560px, calc(100vw - 32px)); }
+#toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 60; pointer-events: none; width: min(560px, calc(100vw - 32px)); }
 .toast { background: #4a121b; border: 1px solid #a8323f; color: #ffe1e5; padding: 10px 14px; border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .6); font-size: 13.5px; }
 .toast.info { background: var(--panel3); border-color: var(--line2); color: var(--ink); }
 

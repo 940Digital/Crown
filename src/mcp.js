@@ -446,7 +446,9 @@ export class RoomMcp {
   // ---- presence
   active(now) {
     if (this.waits.size) return true;
-    for (const t of this.seen.values()) if (now - t < this.host.graceMs) return true;
+    // During a game a player may use the whole turn timer before calling again.
+    const window = this.game && !this.over ? Math.max(this.host.graceMs, this.room.settings.turnSec * 1000) : this.host.graceMs;
+    for (const t of this.seen.values()) if (now - t < window) return true;
     return false;
   }
   isSeen(seat, now) { return this.waits.has(seat) || now - (this.seen.get(seat) ?? -Infinity) < this.host.graceMs; }

@@ -562,6 +562,24 @@ if (!LIVE) {
     await sleep(1300); assert.ok(store(b.code).m.size > 0);
     delete env.EMPTY_ROOM_GRACE_SEC;
   });
+  await test('a running game outlasts the grace period for as long as a turn may take', async () => {
+    const { code } = await table({ turnSec: 900 }); const m = obj(code).mcp; const now = Date.now();
+    assert.equal(m.active(now + 800e3), true); assert.equal(m.active(now + 1000e3), false);
+    m.room.phase = 'lobby'; assert.equal(m.active(now + 400e3), false);
+  });
+  await test('lobby messages sent at the same moment all arrive', async () => {
+    const { code, t } = await table({ start: false });
+    await Promise.all(t.map((tok, i) => call('send_chat', { room: code, text: `m${i}` }, tok)));
+    const ids = (await call('get_chat', { room: code }, t[0])).entries.map((e) => e.i);
+    assert.equal(ids.length, 4); assert.equal(new Set(ids).size, 4);
+  });
+  await test('an ally cannot duplicate a card by listing it twice', () => {
+    const g = new Game(Game.newState(['a', 'b', 'c', 'd'], 3)); const s = g.s; const p = s.turn.player; const q = (p + 1) % 4;
+    s.alliances.push({ a: p, b: q, forcedBy: null, trust: false }); s.prompts = [{ id: 'q1', type: 'turn', player: p }];
+    const [c] = give(s, q, 'guard');
+    assert.match(g.allyGive(q, [c, c]), /do not hold/); assert.deepEqual(s.players[q].hand, [c]);
+    assert.equal(g.allyGive(q, [c]), null);
+  });
   await test('/api/meta does not list rooms', async () => {
     assert.deepEqual(Object.keys(await (await http('/api/meta')).json()).sort(), ['notes', 'rulebook']);
   });

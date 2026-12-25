@@ -287,7 +287,6 @@ function render(newLog = [], newChat = []) {
   renderPanel();
   if (!fresh) { appendLog(newLog); appendChat(newChat); }
   renderTabs();
-  renderMtabs();
 }
 
 // ---------------------------------------------------------------- lobby
@@ -417,8 +416,7 @@ const chatOpen = () => ui.tab === 'chat' && (!phone.matches || ui.mtab === 'chat
 function setMtab(tab) {
   ui.mtab = tab;
   document.body.dataset.mtab = tab;
-  if (tab === 'chat' || tab === 'log') selectTab(tab);
-  renderMtabs();
+  if (tab === 'chat' || tab === 'log') selectTab(tab); else renderMtabs();
   window.scrollTo(0, 0);
 }
 // A new decision never switches panes, so it can't interrupt typing. It marks the Hand button instead.
@@ -438,6 +436,7 @@ function renderMtabs() {
 }
 function selectTab(tab) {
   ui.tab = tab;
+  if (ui.mtab === 'chat' || ui.mtab === 'log') { ui.mtab = tab; document.body.dataset.mtab = tab; } // still right after a rotation
   if (tab === 'chat') markRead();
   renderTabs();
   const box = $(tab === 'chat' ? '#chatlist' : '#log');
@@ -453,6 +452,7 @@ function renderTabs() {
   $('#filters').innerHTML = F.map(([k, l]) => `<button type="button" class="${ui.logFilter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('');
   $('#filters').querySelectorAll('button').forEach((b) => { b.onclick = () => { ui.logFilter = b.dataset.f; clearLogDom(); appendLog(ui.log, true); renderTabs(); }; });
   renderChatControls();
+  renderMtabs();
 }
 
 // ---------------------------------------------------------------- log + chat
@@ -523,7 +523,6 @@ function openThread(key, rec) {
   markRead();
   redrawChat();
   renderTabs();
-  renderMtabs();
 }
 function renderChatControls() {
   if (!$('#threads')) return;

@@ -372,7 +372,9 @@ export class GameRoom extends DurableObject {
       room.lobbyChat = room.lobbyChat || [];
       const text = String(rawText || '').trim().slice(0, 400);
       if (!text) return null;
-      room.lobbyChat.push({ i: Date.now(), from: seat, rec: null, text, at: Date.now(), t: 0 });
+      // Clients skip indexes they have already passed, so two messages in one millisecond must not share one.
+      const prev = room.lobbyChat[room.lobbyChat.length - 1];
+      room.lobbyChat.push({ i: Math.max(Date.now(), prev ? prev.i + 1 : 0), from: seat, rec: null, text, at: Date.now(), t: 0 });
       room.lobbyChat = room.lobbyChat.slice(-100);
       await this.saveRoom();
       this.scheduleFlush();

@@ -1194,7 +1194,7 @@ export class Game {
     if (!idle) return 'You can trade only while your ally is choosing their next move.';
     if (!this.allied(p, to)) return 'You can only give cards to an ally, on their turn.';
     const pl = this.pl(p);
-    if (!Array.isArray(cards) || !cards.length || !cards.every((id) => pl.hand.includes(id))) return 'You do not hold those cards.';
+    if (!Array.isArray(cards) || !cards.length || new Set(cards).size !== cards.length || !cards.every((id) => pl.hand.includes(id))) return 'You do not hold those cards.';
     if (cards.some((id) => CARDS[this.key(id)].type === 'harm')) return 'Harm cards cannot be traded.';
     this.removeFromHand(p, cards);
     this.pl(to).hand.push(...cards);
