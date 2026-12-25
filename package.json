@@ -6,6 +6,7 @@
     "dev": "cp src/cards.js public/cards.js && wrangler dev --port 8787",
     "deploy": "cp src/cards.js public/cards.js && wrangler deploy",
     "sim": "node test/sim.mjs",
+    "test:mcp": "node test/mcp.mjs",
     "deploy:vercel": "cp src/cards.js public/cards.js && vercel deploy --prod --yes --scope 940-digital"
   },
   "devDependencies": {

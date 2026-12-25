@@ -4,6 +4,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Game } from './engine.js';
 import { DEFAULT_RULEBOOK } from './rulebook.js';
+import { handleMcp, RoomMcp, safeEqual } from './mcp.js';
 
 const MIN_SEATS = 4;
 const MAX_SEATS = 8;
@@ -13,21 +14,27 @@ const EMPTY_GRACE_SEC = 300;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
 
+async function createRoom(env) {
+  // Whoever creates the room gets a secret host key; the room remembers it.
+  const hostKey = crypto.randomUUID().replace(/-/g, '');
+  for (let attempt = 0; attempt < 8; attempt++) {
+    let code = '';
+    for (let i = 0; i < 5; i++) code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    const stub = env.ROOM.get(env.ROOM.idFromName(code));
+    const r = await (await stub.fetch(new Request('https://room/init', { method: 'POST', body: JSON.stringify({ code, hostKey }) }))).json();
+    if (r.ok) return { code, hostKey };
+  }
+  return null;
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
-      // Whoever creates the room gets a secret host key; the room remembers it.
-      const hostKey = crypto.randomUUID().replace(/-/g, '');
-      for (let attempt = 0; attempt < 8; attempt++) {
-        let code = '';
-        for (let i = 0; i < 5; i++) code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
-        const stub = env.ROOM.get(env.ROOM.idFromName(code));
-        const r = await (await stub.fetch(new Request('https://room/init', { method: 'POST', body: JSON.stringify({ code, hostKey }) }))).json();
-        if (r.ok) return json({ code, hostKey });
-      }
-      return json({ error: 'Could not create a room. Try again.' }, 503);
+      const room = await createRoom(env);
+      return room ? json(room) : json({ error: 'Could not create a room. Try again.' }, 503);
     }
+    if (url.pathname === '/api/mcp') return handleMcp(req, env, { createRoom });
     const m = url.pathname.match(/^\/api\/rooms\/([A-Z]{4,6})\/ws$/);
     if (m) {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected websocket', { status: 426 });
@@ -47,6 +54,13 @@ export class Meta extends DurableObject {
   async fetch(req) {
     const url = new URL(req.url);
     const st = this.ctx.storage;
+    // Index of created rooms, one key each. It is only a record: whether a room exists is decided by the room itself,
+    // because rooms opened straight from a link (or before this index existed) are not listed here.
+    if (url.pathname === '/rooms/add' || url.pathname === '/rooms/del') {
+      const { code } = await req.json();
+      if (url.pathname === '/rooms/add') await st.put('room:' + code, Date.now()); else await st.delete('room:' + code);
+      return json({ ok: true });
+    }
     const notes = (await st.get('notes')) || [];
     const rulebook = (await st.get('rulebook')) || { text: DEFAULT_RULEBOOK, by: null, at: null, version: 0 };
     if (url.pathname === '/all') return json({ notes, rulebook });
@@ -104,16 +118,23 @@ export class GameRoom extends DurableObject {
     this.room = null;
     this.game = null;
     this.flushTimer = null;
+    this.presenceTimer = null; // when the next MCP player's presence lapses
     this.errors = 0;
+    this.cleanupAt = null; // when to next check whether the room is empty
+    this.alarmAt = null; // what the one alarm is set to, if known
+    this.mcp = new RoomMcp(this);
     ctx.blockConcurrencyWhile(async () => {
       this.room = (await ctx.storage.get('room')) || null;
+      this.cleanupAt = (await ctx.storage.get('cleanupAt')) ?? null;
       const snap = await this.loadSnap();
       if (this.room && this.room.phase === 'playing' && snap && !snap.winner) {
         // chat is saved on every message, so scheming survives a restart even mid-turn
         withChat(snap, await ctx.storage.get('chat'));
+        await this.mcp.load(snap);
         this.startEngine(snap, 'The server restarted. The game resumes from the last safe point; any move in progress was undone.');
-      } else if (this.room && snap) {
-        this.game = this.makeGame(snap);
+      } else if (this.room) {
+        await this.mcp.load(snap);
+        if (snap) this.game = this.makeGame(snap);
       }
     });
   }
@@ -140,31 +161,55 @@ export class GameRoom extends DurableObject {
   // ---- cleanup: every room keeps an alarm pending, so even a restart that drops
   // its sockets without a close event still ends with the empty room being wiped.
   get graceMs() { return Number(this.env.EMPTY_ROOM_GRACE_SEC || EMPTY_GRACE_SEC) * 1000; }
+  // The room has one alarm for four jobs: this cleanup, MCP auto-passes, webhook retries and the MCP keep-alive.
+  // Always set it here, so that it goes off for whichever comes first.
+  scheduleNextAlarm() {
+    if (this.destroyed || !this.room) return;
+    if (this.cleanupAt == null) this.setCleanup(Date.now() + this.graceMs);
+    const next = Math.min(this.cleanupAt, this.mcp.nextDue());
+    if (next === this.alarmAt) return;
+    this.alarmAt = next;
+    this.ctx.storage.setAlarm(next);
+  }
+  setCleanup(at) { this.cleanupAt = at; this.ctx.storage.put('cleanupAt', at); }
   async markOccupied() {
     await this.ctx.storage.delete('emptySince');
-    if ((await this.ctx.storage.getAlarm()) == null) await this.ctx.storage.setAlarm(Date.now() + this.graceMs);
+    this.scheduleNextAlarm();
   }
   async markEmpty() {
-    await this.ctx.storage.put('emptySince', Date.now());
-    await this.ctx.storage.setAlarm(Date.now() + this.graceMs);
+    const now = Date.now();
+    await this.ctx.storage.put('emptySince', now);
+    this.setCleanup(now + this.graceMs);
+    this.scheduleNextAlarm();
   }
   async alarm() {
-    const st = this.ctx.storage;
+    this.alarmAt = null;
+    if (!this.room) { await this.ctx.storage.deleteAll(); return; }
     const now = Date.now();
-    if (this.conns.size) { await st.delete('emptySince'); await st.setAlarm(now + this.graceMs); return; }
+    try { await this.mcp.runDue(now); } catch (e) { console.error('mcp alarm error', e && e.stack ? e.stack : e); }
+    if (this.cleanupAt == null || now >= this.cleanupAt) await this.cleanup(now);
+    this.scheduleNextAlarm();
+  }
+  async cleanup(now) {
+    const st = this.ctx.storage;
+    if (this.conns.size || this.mcp.active(now)) { await st.delete('emptySince'); this.setCleanup(now + this.graceMs); return; }
     const since = await st.get('emptySince');
     // A room found empty with no record of when it emptied (a restart) still gets a full grace period.
-    if (since == null) { await st.put('emptySince', now); await st.setAlarm(now + this.graceMs); return; }
-    if (now - since < this.graceMs) { await st.setAlarm(since + this.graceMs); return; }
+    if (since == null) { await st.put('emptySince', now); this.setCleanup(now + this.graceMs); return; }
+    if (now - since < this.graceMs) { this.setCleanup(since + this.graceMs); return; }
     await this.destroyRoom();
   }
   async destroyRoom() {
+    const { code } = this.room;
     this.destroyed = true;
     if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null; }
+    clearTimeout(this.presenceTimer);
     if (this.game) this.game.cleanupPrompts();
-    this.game = null; this.lastStable = null; this.room = null;
+    this.game = null; this.lastStable = null; this.room = null; this.cleanupAt = null; this.alarmAt = null;
+    this.mcp.destroyed();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    await this.meta('/rooms/del', { code }).catch((e) => console.error('room index error', e));
   }
 
   makeGame(state) {
@@ -208,8 +253,10 @@ export class GameRoom extends DurableObject {
       this.room = { code, hostKey, phase: 'lobby', seats: [], settings: { responseSec: 120, turnSec: 300, mode: 'classic', seats: 4 }, created: Date.now(), games: 0 };
       await this.saveRoom();
       await this.markEmpty(); // nobody connected yet: wiped if the creator never shows up
+      await this.meta('/rooms/add', { code }).catch((e) => console.error('room index error', e));
       return json({ ok: true });
     }
+    if (url.pathname === '/mcp') return this.mcp.fetch(req); // before the line below: MCP calls never create a room
     if (!this.room) {
       this.destroyed = false;
       this.room = { code: url.searchParams.get('code'), phase: 'lobby', seats: [], settings: { responseSec: 120, turnSec: 300, mode: 'classic', seats: 4 }, created: Date.now(), games: 0 };
@@ -241,7 +288,13 @@ export class GameRoom extends DurableObject {
     return res.json();
   }
 
-  seatOf(token) { return token ? this.room.seats.findIndex((s) => s.token === token) : -1; }
+  // Checks every seat in constant time. The index is looked up last, in case seats moved during the check.
+  async seatOf(token) {
+    if (!token || !this.room) return -1;
+    const seats = [...this.room.seats];
+    const same = await Promise.all(seats.map((s) => safeEqual(token, s.token)));
+    return this.room ? this.room.seats.indexOf(seats[same.indexOf(true)]) : -1;
+  }
   // The host is whoever created the room (holds its host key), or whoever sits in the host's seat.
   isHost(conn) {
     const room = this.room;
@@ -250,16 +303,110 @@ export class GameRoom extends DurableObject {
     return conn.seat != null && !!(room.seats[conn.seat] && room.seats[conn.seat].host);
   }
 
+  // ---- room actions, shared by the WebSocket and MCP. Each returns an error message or null.
+  async joinSeat(rawName, isHost) {
+    const room = this.room;
+    if (room.phase !== 'lobby') return { error: 'The game has already started. You can watch as a spectator.' };
+    const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!name) return { error: 'Enter a name.' };
+    if (room.seats.some((s) => s.name.toLowerCase() === name.toLowerCase())) return { error: 'That name is taken in this room.' };
+    if (room.seats.length >= seatCount(room)) return { error: `The table is full (${seatCount(room)} seats).` };
+    const token = crypto.randomUUID().replace(/-/g, '');
+    const noHostSeat = !room.seats.some((s) => s.host);
+    // Rooms opened straight from a link (no creator) fall back to the first player seated.
+    const host = noHostSeat && (isHost || !room.hostKey);
+    const seat = room.seats.push({ name, token, joined: Date.now(), host }) - 1;
+    await this.saveRoom();
+    this.scheduleFlush();
+    return { seat, token };
+  }
+  async removeSeat(seat) {
+    const room = this.room;
+    const [gone] = room.seats.splice(seat, 1);
+    if (gone.host && !room.hostKey && room.seats.length) room.seats[0].host = true;
+    this.reseat(seat);
+    await Promise.all([this.saveRoom(), this.mcp.seatRemoved(seat)]);
+    this.scheduleFlush();
+  }
+  async applySettings(m) {
+    const room = this.room;
+    if (room.phase !== 'lobby') return 'Settings can only be changed in the lobby.';
+    const r = Math.round(Number(m.responseSec)); const tt = Math.round(Number(m.turnSec));
+    if (r >= 15 && r <= 600) room.settings.responseSec = r;
+    if (tt >= 30 && tt <= 1800) room.settings.turnSec = tt;
+    if (m.mode === 'classic' || m.mode === 'market') room.settings.mode = m.mode;
+    if (m.seats != null) {
+      const n = Number(m.seats);
+      if (!Number.isInteger(n) || n < MIN_SEATS || n > MAX_SEATS) return `Pick ${MIN_SEATS} to ${MAX_SEATS} seats.`;
+      if (n < room.seats.length) return `${room.seats.length} players are already seated. Remove someone before going down to ${n} seats.`;
+      room.settings.seats = n;
+    }
+    await this.saveRoom();
+    this.scheduleFlush();
+    return null;
+  }
+  async startGame() {
+    const room = this.room;
+    if (room.phase !== 'lobby') return 'Already started.';
+    if (room.seats.length !== seatCount(room)) return `This table has ${seatCount(room)} seats and ${room.seats.length} are filled. Fill every seat or lower the seat count.`;
+    room.phase = 'playing';
+    room.games++;
+    await this.saveRoom();
+    await this.ctx.storage.delete('chat');
+    const state = Game.newState(room.seats.map((s) => s.name), (Date.now() ^ (Math.random() * 1e9)) >>> 0, { mode: room.settings.mode });
+    for (const c of this.conns.values()) { c.lastLog = 0; c.lastChat = 0; }
+    this.mcp.gameStarted();
+    this.startEngine(state);
+    await this.saveSnap(this.game.snapshot());
+    this.scheduleFlush();
+    return null;
+  }
+  async openNewGame() {
+    const room = this.room;
+    if (room.phase !== 'over') return 'The current game is still running.';
+    room.phase = 'lobby';
+    this.game = null;
+    await this.ctx.storage.delete('snap:n');
+    await this.saveRoom();
+    for (const c of this.conns.values()) { c.lastLog = 0; c.lastChat = 0; }
+    this.broadcast({ t: 'reset' });
+    this.scheduleFlush();
+    return null;
+  }
+  async postChat(seat, rawText, channel) {
+    const room = this.room;
+    if (!this.game) {
+      // Lobby chat lives on the room itself
+      room.lobbyChat = room.lobbyChat || [];
+      const text = String(rawText || '').trim().slice(0, 400);
+      if (!text) return null;
+      // Clients skip indexes they have already passed, so two messages in one millisecond must not share one.
+      const prev = room.lobbyChat[room.lobbyChat.length - 1];
+      room.lobbyChat.push({ i: Math.max(Date.now(), prev ? prev.i + 1 : 0), from: seat, rec: null, text, at: Date.now(), t: 0 });
+      room.lobbyChat = room.lobbyChat.slice(-100);
+      await this.saveRoom();
+      this.scheduleFlush();
+      return null;
+    }
+    const e = this.game.chat(seat, rawText, channel);
+    if (e) return e;
+    if (!this.destroyed) await this.ctx.storage.put('chat', this.game.s.chat);
+    return null;
+  }
+
   async onMessage(ws, data) {
     let m;
     try { m = JSON.parse(data); } catch { return; }
     const conn = this.conns.get(ws);
     if (!conn) return;
+    if (conn.auth) await conn.auth; // a hello is still being checked: keep messages in order
     const room = this.room;
     const err = (msg) => this.send(ws, { t: 'error', msg });
     switch (m.t) {
       case 'hello': {
-        const seat = this.seatOf(m.token);
+        const auth = conn.auth = this.seatOf(m.token);
+        const seat = await auth;
+        if (conn.auth === auth) conn.auth = null;
         conn.seat = seat >= 0 ? seat : null;
         conn.token = seat >= 0 ? m.token : null;
         conn.hostKey = room.hostKey && m.hostKey === room.hostKey ? m.hostKey : null;
@@ -272,83 +419,41 @@ export class GameRoom extends DurableObject {
         return;
       }
       case 'join': {
-        if (room.phase !== 'lobby') return err('The game has already started. You can watch as a spectator.');
-        if (conn.seat != null) return err('You already have a seat.');
-        const name = String(m.name || '').replace(/\s+/g, ' ').trim().slice(0, 20);
-        if (!name) return err('Enter a name.');
-        if (room.seats.some((s) => s.name.toLowerCase() === name.toLowerCase())) return err('That name is taken in this room.');
-        if (room.seats.length >= seatCount(room)) return err(`The table is full (${seatCount(room)} seats).`);
-        const token = crypto.randomUUID().replace(/-/g, '');
-        const noHostSeat = !room.seats.some((s) => s.host);
-        // Rooms opened straight from a link (no creator) fall back to the first player seated.
-        const host = noHostSeat && (this.isHost(conn) || !room.hostKey);
-        room.seats.push({ name, token, joined: Date.now(), host });
-        await this.saveRoom();
-        conn.seat = room.seats.length - 1; conn.token = token;
-        this.send(ws, { t: 'joined', seat: conn.seat, token });
+        if (room.phase === 'lobby' && conn.seat != null) return err('You already have a seat.');
+        const r = await this.joinSeat(m.name, this.isHost(conn));
+        if (r.error) return err(r.error);
+        conn.seat = r.seat; conn.token = r.token;
+        this.send(ws, { t: 'joined', seat: conn.seat, token: conn.token });
         this.scheduleFlush();
         return;
       }
       case 'leave': {
         if (room.phase !== 'lobby' || conn.seat == null) return;
-        const wasHost = room.seats[conn.seat].host;
-        room.seats.splice(conn.seat, 1);
-        if (wasHost && !room.hostKey && room.seats.length) room.seats[0].host = true;
-        await this.saveRoom();
-        this.reseat();
-        this.scheduleFlush();
+        await this.removeSeat(conn.seat);
         return;
       }
       case 'kick': {
         if (room.phase !== 'lobby' || !this.isHost(conn)) return err('Only the host can remove players in the lobby.');
         if (!Number.isInteger(m.seat) || m.seat < 0 || m.seat >= room.seats.length || room.seats[m.seat].host) return;
-        room.seats.splice(m.seat, 1);
-        await this.saveRoom();
-        this.reseat();
-        this.scheduleFlush();
+        await this.removeSeat(m.seat);
         return;
       }
       case 'settings': {
         if (!this.isHost(conn) || room.phase !== 'lobby') return err('Only the host can change settings in the lobby.');
-        const r = Math.round(Number(m.responseSec)); const tt = Math.round(Number(m.turnSec));
-        if (r >= 15 && r <= 600) room.settings.responseSec = r;
-        if (tt >= 30 && tt <= 1800) room.settings.turnSec = tt;
-        if (m.mode === 'classic' || m.mode === 'market') room.settings.mode = m.mode;
-        if (m.seats != null) {
-          const n = Number(m.seats);
-          if (!Number.isInteger(n) || n < MIN_SEATS || n > MAX_SEATS) return err(`Pick ${MIN_SEATS} to ${MAX_SEATS} seats.`);
-          if (n < room.seats.length) return err(`${room.seats.length} players are already seated. Remove someone before going down to ${n} seats.`);
-          room.settings.seats = n;
-        }
-        await this.saveRoom();
-        this.scheduleFlush();
+        const e = await this.applySettings(m);
+        if (e) return err(e);
         return;
       }
       case 'start': {
         if (!this.isHost(conn)) return err('Only the host (who created the room) can start.');
-        if (room.phase !== 'lobby') return err('Already started.');
-        if (room.seats.length !== seatCount(room)) return err(`This table has ${seatCount(room)} seats and ${room.seats.length} are filled. Fill every seat or lower the seat count.`);
-        room.phase = 'playing';
-        room.games++;
-        await this.saveRoom();
-        await this.ctx.storage.delete('chat');
-        const state = Game.newState(room.seats.map((s) => s.name), (Date.now() ^ (Math.random() * 1e9)) >>> 0, { mode: room.settings.mode });
-        for (const c of this.conns.values()) { c.lastLog = 0; c.lastChat = 0; }
-        this.startEngine(state);
-        await this.saveSnap(this.game.snapshot());
-        this.scheduleFlush();
+        const e = await this.startGame();
+        if (e) return err(e);
         return;
       }
       case 'newGame': {
         if (room.phase !== 'over') return err('The current game is still running.');
         if (!this.isHost(conn)) return err('Only the host can open a new game.');
-        room.phase = 'lobby';
-        this.game = null;
-        await this.ctx.storage.delete('snap:n');
-        await this.saveRoom();
-        for (const c of this.conns.values()) { c.lastLog = 0; c.lastChat = 0; }
-        this.broadcast({ t: 'reset' });
-        this.scheduleFlush();
+        await this.openNewGame();
         return;
       }
       case 'respond': {
@@ -366,20 +471,8 @@ export class GameRoom extends DurableObject {
       }
       case 'chat': {
         if (conn.seat == null) return err('Spectators cannot chat.');
-        if (!this.game) {
-          // Lobby chat lives on the room itself
-          room.lobbyChat = room.lobbyChat || [];
-          const text = String(m.text || '').trim().slice(0, 400);
-          if (!text) return;
-          room.lobbyChat.push({ i: Date.now(), from: conn.seat, rec: null, text, at: Date.now(), t: 0 });
-          room.lobbyChat = room.lobbyChat.slice(-100);
-          await this.saveRoom();
-          this.scheduleFlush();
-          return;
-        }
-        const e = this.game.chat(conn.seat, m.text, Array.isArray(m.to) ? m.to.slice(0, 8) : m.channel);
+        const e = await this.postChat(conn.seat, m.text, Array.isArray(m.to) ? m.to.slice(0, 8) : m.channel);
         if (e) return err(e);
-        if (!this.destroyed) await this.ctx.storage.put('chat', this.game.s.chat);
         return;
       }
       case 'note': {
@@ -404,27 +497,38 @@ export class GameRoom extends DurableObject {
     }
   }
 
-  reseat() {
+  // A seat was removed: those after it move down one.
+  reseat(removed) {
     for (const c of this.conns.values()) {
-      const s = this.seatOf(c.token);
-      c.seat = s >= 0 ? s : null;
-      if (s < 0) c.token = null;
+      if (c.seat === removed) { c.seat = null; c.token = null; } else if (c.seat > removed) c.seat--;
     }
     for (const [ws, c] of this.conns) this.send(ws, { t: 'hello', seat: c.seat, token: c.token, host: this.isHost(c) });
   }
 
   scheduleFlush() {
+    this.mcp.changed();
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(); }, 40);
+  }
+
+  // Per seat: is a browser open on it, or has it used MCP recently?
+  connectedSeats(now) {
+    const live = new Set([...this.conns.values()].map((c) => c.seat));
+    return this.room.seats.map((_, i) => live.has(i) || this.mcp.isSeen(i, now));
   }
 
   flush() {
     const room = this.room;
     if (!room) return;
-    const connected = new Set([...this.conns.values()].map((c) => c.seat).filter((s) => s != null));
+    const now = Date.now();
+    const connected = this.connectedSeats(now);
+    // Nothing happens in the room when an MCP player goes quiet, so come back to update the browsers.
+    clearTimeout(this.presenceTimer);
+    const lapse = this.conns.size ? this.mcp.nextLapse(now) : Infinity;
+    if (lapse < Infinity) this.presenceTimer = setTimeout(() => this.scheduleFlush(), lapse - now);
     const roomInfo = {
       code: room.code, phase: room.phase, settings: room.settings, games: room.games,
-      seats: room.seats.map((s, i) => ({ name: s.name, connected: connected.has(i), host: !!s.host })),
+      seats: room.seats.map((s, i) => ({ name: s.name, connected: connected[i], host: !!s.host })),
       spectators: [...this.conns.values()].filter((c) => c.seat == null).length,
     };
     for (const [ws, c] of this.conns) {
