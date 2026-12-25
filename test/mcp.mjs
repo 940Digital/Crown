@@ -764,7 +764,7 @@ if (!LIVE) {
     await x.do(x.p, 'play_card', { card: x.ids[0], mode: 'offer', target: x.q }); await x.wakes(x.q, 'offer');
     x = await setup('market', (s, { p, q }) => { const h = give(s, p, 'tax', 'strike'); give(s, q, 'guard', 'poisonBlade'); return h; });
     await x.do(x.p, 'give', { to: x.q, cards: [x.ids[1]] }); await x.wakes(x.q, 'giftOffer'); await x.do(x.q, 'gift_offer', { accept: false });
-    await x.do(x.p, 'play_card', { card: x.ids[0] }); const y = await x.wakes(x.q, 'tax'); assert.equal(y.prompts[0].options.length, 2); assert.equal(y.fromSeat, x.p);
+    await x.do(x.p, 'play_card', { card: x.ids[0] }); await x.wakes(x.q, 'block'); for (const z of [(x.p + 2) % 4, (x.p + 3) % 4, x.q]) await x.do(z, 'block', { card: null }); const y = await x.wakes(x.q, 'tax'); assert.equal(y.prompts[0].options.length, 2); assert.equal(y.fromSeat, x.p);
     x = await setup('classic', (s, { p, q }) => { const h = give(s, p, 'strike', 'poisonBlade'); give(s, q, 'guard', 'foresight'); give(s, (p + 2) % 4, 'forgedWill'); s.players[q].role = 'Queen'; return h; });
     await x.do(x.p, 'play_card', { card: x.ids[0], blade: x.ids[1], target: x.q }); await x.do(x.q, 'block', { card: null }); await x.wakes((x.p + 2) % 4, 'forgedWill');
     x = await setup('classic', (s, { p }) => { give(s, p, 'strike'); while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => s.cards[id] !== 'strike'), 1)[0]); s.players[p].role = 'Queen'; });

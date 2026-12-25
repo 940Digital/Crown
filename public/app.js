@@ -882,7 +882,7 @@ function promptPanel(pr, errHtml) {
         ${errHtml}<div class="row">${btns}</div></div>`;
     }
     case 'discard':
-      return `<div class="panel"><h3>${pr.why === 'gift' ? 'The gift put you over your hand limit' : 'Discard down to your hand limit'} (${pr.limit}) ${timerHTML(pr.deadline)}</h3>
+      return `<div class="panel"><h3>${pr.why === 'gift' ? `The gift put you over your hand limit (${pr.limit})` : pr.why === 'grandPlan' ? `Grand Plan: discard down to ${pr.limit} cards before you draw` : `Discard down to your hand limit (${pr.limit})`} ${timerHTML(pr.deadline)}</h3>
         <p class="lead">Click ${pr.count} card${pr.count === 1 ? '' : 's'} in your hand to discard. Selected ${ui.pick.size} of ${pr.count}.</p>
         <p class="sub">Harm cards cannot be discarded here, so they are greyed out.</p>
         ${pr.jester ? `<div class="row"><span class="lbl">Jester</span><button type="button" class="btn sm ${ui.toDeck ? '' : 'sel'}" data-todeck="0">Discard pile (face up)</button><button type="button" class="btn sm ${ui.toDeck ? 'sel' : ''}" data-todeck="1">Top of the action deck (face down)</button></div>` : ''}

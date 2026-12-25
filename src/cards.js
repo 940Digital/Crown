@@ -45,8 +45,8 @@ export const CARDS = {
   ambush: { name: 'Ambush', type: 'skill', count: 1, text: 'Take one random card from every other player (allies excepted) and discard it.' },
   steal: { name: 'Steal', type: 'skill', count: 2, text: 'Name a card and ask a player for it. If they do not have it, take a random card. Cannot be blocked.' },
   shatter: { name: 'Shatter', type: 'skill', count: 1, text: 'Another player discards all their defense cards. Cannot be blocked.' },
-  tax: { name: 'Tax', type: 'skill', count: 1, text: 'Every other player must give you a card of their choice. Cannot be blocked.' },
-  grandPlan: { name: 'Grand Plan', type: 'skill', count: 1, text: 'Draw five cards. You can play them this turn, but must discard down to your hand limit at the end of it.' },
+  tax: { name: 'Tax', type: 'skill', count: 1, text: 'Every other player must give you a card of their choice.' },
+  grandPlan: { name: 'Grand Plan', type: 'skill', count: 1, text: 'Draw five cards. You can play them this turn, but must discard down to 3 cards before your end-of-turn draw.' },
   purity: { name: 'Purity', type: 'skill', count: 1, text: 'Discard to draw two cards. While held, harm cards cannot affect you and you may discard them.' },
 
   guard: { name: 'Guard', type: 'defense', count: 2, text: 'Block a card or ability aimed at you.' },

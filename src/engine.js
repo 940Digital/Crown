@@ -9,6 +9,8 @@ export class GameOver extends Error {}
 const P = (i) => `[[p:${i}]]`;
 const C = (k) => `[[c:${k}]]`;
 const R = (r) => `[[r:${r}]]`;
+// After Grand Plan, the hand size to discard down to before the end-of-turn draw.
+const PLAN_LIMIT = 3;
 const ATTACKS = ['strike', 'allianceAttack', 'ravage'];
 const PAUSED = 'The game is paused. Wait for the host to resume it.';
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -809,9 +811,18 @@ export class Game {
         }
         case 'tax': {
           const payers = this.taxPayers(p);
-          this.log(`${P(p)} plays ${C('tax')}. ${payers.map(P).join(', ')} must each give them a card. Tax cannot be blocked.`, { kind: 'skill' });
+          this.log(`${P(p)} plays ${C('tax')}. ${payers.map(P).join(', ')} must each give them a card or block.`, { kind: 'skill' });
+          // Everyone decides whether to block at the same time. Blocks then take effect one by one, and a block only covers the player who made it.
+          const answers = await Promise.all(payers.map((t) => (this.dodgeActive(t, p) ? null : this.askBlock(p, t, C('tax')))));
+          const owing = [];
+          for (const [i, t] of payers.entries()) {
+            if (!ok()) break;
+            const b = await this.blockWindow(p, t, { label: C('tax'), cards: used, answer: answers[i] });
+            if (!b.blocked) owing.push(t);
+          }
+          if (!ok()) break;
           // Everyone chooses at the same time. Running out of time gives a random card, the Crown only if there is nothing else.
-          const paid = await Promise.all(payers.map(async (t) => {
+          const paid = await Promise.all(owing.filter((t) => this.alive(t) && this.pl(t).hand.length).map(async (t) => {
             const options = [...this.pl(t).hand];
             const spare = this.noCrown(options);
             const r = await this.ask(t, { type: 'tax', from: p, options }, { card: this.shuffle(spare.length ? spare : options)[0] });
@@ -829,7 +840,8 @@ export class Game {
           break;
         }
         case 'grandPlan':
-          this.log(`${P(p)} plays ${C('grandPlan')} to draw five cards.`, { kind: 'skill' });
+          this.log(`${P(p)} plays ${C('grandPlan')} to draw five cards. They must discard down to ${PLAN_LIMIT} before their end-of-turn draw.`, { kind: 'skill' });
+          s.turn.grandPlan = true;
           this.drawCards(p, 5);
           break;
         case 'purity':
@@ -920,13 +932,19 @@ export class Game {
   dodgeActive(tgt, att) { return !!this.pl(tgt).dodge[att]; }
   clearDodgesAgainst(att) { this.s.players.forEach((pl) => { delete pl.dodge[att]; }); }
 
+  // Asks tgt whether to block. Several players can be asked at once; pass each answer on to blockWindow as info.answer.
+  askBlock(att, tgt, what) {
+    const T = this.pl(tgt);
+    const options = T.hand.filter((id) => CARDS[this.key(id)].type === 'defense');
+    return this.ask(tgt, { type: 'block', from: att, what, options, stagger: this.staggered(tgt) && !T.revealed }, { card: null });
+  }
+
   async blockWindow(att, tgt, info) {
     const T = this.pl(tgt);
     if (!this.alive(tgt)) return { blocked: true };
     if (this.dodgeActive(tgt, att)) { this.log(`${P(tgt)}'s ${C('dodge')} still holds. ${info.label} is blocked.`, { kind: 'block' }); return { blocked: true }; }
-    const options = T.hand.filter((id) => CARDS[this.key(id)].type === 'defense');
     const life = T.lives;
-    const r = await this.ask(tgt, { type: 'block', from: att, what: info.label, options, stagger: this.staggered(tgt) && !T.revealed }, { card: null });
+    const r = info.answer || await this.askBlock(att, tgt, info.label);
     if (r.card == null || !T.hand.includes(r.card) || T.lives !== life) { this.log(`${P(tgt)} does not block.`, { kind: 'block' }); return { blocked: false }; }
     const key = this.key(r.card);
     if (this.staggered(tgt) && !T.revealed) this.reveal(tgt, 'forced by Stagger');
@@ -1155,6 +1173,7 @@ export class Game {
     const s = this.s;
     const pl = this.pl(p);
     if (pl.out) return;
+    if (s.turn.grandPlan) await this.discardDown(p, 'grandPlan', PLAN_LIMIT);
     let n = 1 + this.allies(p).length;
     if (pl.rebelDraw) n = Math.max(n, this.limit(p) - this.handSize(p));
     const why = [this.allies(p).length ? `+${this.allies(p).length} for alliances` : '', pl.rebelDraw ? 'Rebel: up to a full hand' : ''].filter(Boolean).join(', ');
@@ -1191,10 +1210,9 @@ export class Game {
   }
 
   // Discard down to the hand limit. Harm cards and the Crown can't be discarded here (Purity or a revealed Stagger aside).
-  async discardDown(p, why) {
+  async discardDown(p, why, L = this.limit(p)) {
     const s = this.s;
     const pl = this.pl(p);
-    const L = this.limit(p);
     const over = this.handSize(p) - L;
     if (over > 0) {
       const options = pl.hand.filter((id) => {
@@ -1220,7 +1238,7 @@ export class Game {
           this.log(`${P(p)} discards down to ${L}: ${this.cardList(ids)}.`, { kind: 'draw' });
         }
       }
-      if (this.handSize(p) > L) this.log(`${P(p)} is stuck over the hand limit because harm cards and the Crown cannot be discarded.`, { kind: 'harm' });
+      if (this.handSize(p) > L) this.log(`${P(p)} is stuck with more than ${L} cards because harm cards and the Crown cannot be discarded.`, { kind: 'harm' });
     }
   }
 

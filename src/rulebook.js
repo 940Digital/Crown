@@ -111,8 +111,8 @@ Harm cards cannot be blocked and cannot be discarded in the discard step. They o
 - **Ambush:** Take one random card from every other player (allies excepted) and discard it.
 - **Steal (x2):** Name a card and ask a player for it. If they have it, they must give it to you. If not, take a random card from their hand. Cannot be blocked.
 - **Shatter:** Another player discards all their defense cards. Cannot be blocked.
-- **Tax:** Every other player must give you a card of their choice, all at the same time. Cannot be blocked. Any card will do, the Crown and harm cards included, so a Poison Cup kills you and whoever paid with it is your killer. Allies pay too. Players with no cards pay nothing.
-- **Grand Plan:** Draw five cards from the action deck. You can play them this turn, but you must discard back down to your hand limit at the end of it.
+- **Tax:** Every other player must give you a card of their choice, all at the same time. Each of them may block, which only spares the player who blocked. A Stiff Arm, or a Counterattack that kills you, ends the Tax before anyone pays. Any card will do, the Crown and harm cards included, so a Poison Cup kills you and whoever paid with it is your killer. Allies pay too. Players with no cards pay nothing.
+- **Grand Plan:** Draw five cards from the action deck. You can play them this turn, but at the end of it you must discard down to 3 cards **before** your end-of-turn draw. Harm cards and the Crown count toward the 3 but still cannot be discarded.
 - **Purity:** Play it to discard it and draw two cards. While it is in your hand you are unaffected by harm cards (Poison Cup cannot kill you, Load and Stagger do nothing, Plague and Frenzy are not forced) and you may discard harm cards.
 
 ## Defense cards (5)
