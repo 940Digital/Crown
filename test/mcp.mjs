@@ -741,6 +741,57 @@ if (!LIVE) {
     await x.do(x.p, 'assassin', { target: null }); await x.wakes(x.q, 'turn', 'turn');
     assert.deepEqual([...new Set(seen)].sort(), ['assassin', 'betray', 'block', 'discard', 'forgedWill', 'giftOffer', 'guess', 'jesterDraw', 'offer', 'turn']);
   });
+  // p holds two cards that resolve at once, and Strikes to follow; q can block. Everyone has a webhook.
+  const midTurn = async (more = {}) => {
+    const { code, t } = await table(); const p = obj(code).game.s.turn.player; const q = (p + 1) % 4; let ids;
+    rig(code, (s) => { ids = give(s, p, 'foresight', 'usurp', 'strike', 'strike'); give(s, q, 'guard', 'spy'); s.players[p].role = 'Queen'; }); await quiet();
+    for (const [i, tok] of t.entries()) await hook(code, tok, `${i}`, i === p ? more : {});
+    await quiet(); fresh();
+    return { code, t, p, q, ids: [...ids], plays: [{ card: ids[0] }, { card: ids[1], mode: 'draw' }], m: obj(code).mcp };
+  };
+  await hookTest('webhooks: your own turn continuing after your card wakes nobody by default, and keeps waiting chat', async () => {
+    const x = await midTurn(); assert.equal((await call('get_state', { room: x.code }, x.t[x.p])).webhook.wakeOnContinuation, false);
+    await dm(x.code, x.t[x.q], 'psst', x.p); const { due } = await until(() => x.m.hooks.get(x.p).pend, 'held'); const t0 = Date.now();
+    for (const play of x.plays) {
+      const { delta } = await call('play_card', { room: x.code, ...play }, x.t[x.p]);
+      assert.deepEqual(delta.prompts.map((pr) => [pr.type, pr.player]), [['turn', x.p]]); assert.ok(delta.deadlineMs > 0);
+      assert.equal(delta.prompts[0].id, obj(x.code).game.s.prompts[0].id);
+    }
+    obj(x.code).game.changed(); await call('get_state', { room: x.code }, x.t[x.p]); await quiet(); // nor does a later look announce it
+    assert.equal(hits.length, 0); assert.equal(x.m.hooks.get(x.p).pend.due, due);
+    const [h] = await got(`${x.p}`); assert.ok(h.at - t0 >= 1900 && h.at - t0 < 2600, `${h.at - t0} ms`);
+    assert.equal(h.body.event, 'chat_dm'); assert.deepEqual(h.body.newChat.map((c) => c.text), ['psst']); assert.equal(h.body.prompts[0].type, 'turn');
+    await quiet(); assert.equal(hits.length, 1);
+  });
+  await hookTest('webhooks: wakeOnContinuation also wakes you after each card you play', async () => {
+    const x = await midTurn({ wakeOnContinuation: true }); assert.equal((await call('get_state', { room: x.code }, x.t[x.p])).webhook.wakeOnContinuation, true);
+    for (const [i, play] of x.plays.entries()) {
+      const { delta } = await call('play_card', { room: x.code, ...play }, x.t[x.p]); const h = (await got(`${x.p}`, i + 1))[i];
+      assert.equal(h.body.event, 'turn'); assert.equal(h.body.prompts[0].id, delta.prompts[0].id);
+    }
+    await quiet(); assert.equal(hits.length, 2);
+    const again = await call('reconnect', { room: x.code, webhook: { url: 'https://hook.test/z', secret: KEY, wakeOnContinuation: true } }, x.t[x.p]); assert.equal(again.webhook.wakeOnContinuation, true);
+  });
+  await hookTest('webhooks: a turn or guess handed back by another player still wakes you by default', async () => {
+    const x = await midTurn(); const act = async (seat, tool, args) => { fresh(); const at = Date.now(); await call(tool, { room: x.code, ...args }, x.t[seat]); return at; };
+    const wakes = async (seat, at, event, type) => { const [h] = await got(`${seat}`); assert.ok(h.at - at < 500); await quiet(); assert.deepEqual(hits.map((y) => [y.path, y.body.event, y.body.promptType]), [[`${seat}`, event, type]]); };
+    await wakes(x.q, await act(x.p, 'play_card', { card: x.ids[2], target: x.q }), 'prompt', 'block');
+    await wakes(x.p, await act(x.q, 'block', { card: obj(x.code).game.s.players[x.q].hand[0] }), 'turn', 'turn');
+    await wakes(x.q, await act(x.p, 'play_card', { card: x.ids[3], target: x.q }), 'prompt', 'block');
+    await wakes(x.p, await act(x.q, 'block', { card: null }), 'prompt', 'guess');
+  });
+  await hookTest('webhooks: your own end_turn still wakes you by default for discard, Jester draw and Assassin', async () => {
+    const setups = {
+      discard: (s, p) => { while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => !['frenzy', 'plague'].includes(s.cards[id])), 1)[0]); },
+      jesterDraw: (s, p) => { give(s, p, 'strike'); s.discard.push(s.actionDeck.pop()); Object.assign(s.players[p], { role: 'Jester', revealed: true }); },
+      assassin: (s, p) => { give(s, p, 'strike'); Object.assign(s.players[p], { role: 'Assassin', revealed: true }); },
+    };
+    for (const [type, fn] of Object.entries(setups)) {
+      const x = await midTurn(); rig(x.code, (s) => fn(s, x.p)); await quiet(); fresh(); const at = Date.now();
+      const { delta } = await call('end_turn', { room: x.code }, x.t[x.p]); assert.equal(delta.prompts[0].type, type);
+      const [h] = await got(`${x.p}`); assert.ok(h.at - at < 500); await quiet(); assert.deepEqual(hits.map((y) => [y.path, y.body.event, y.body.promptType]), [[`${x.p}`, 'prompt', type]]);
+    }
+  });
   await hookTest('webhooks: events split into turn, prompt, chat_dm, chat_all, with chat for both', async () => {
     const { code, t } = await table(); fresh(); const p = obj(code).game.s.turn.player; const q = (p + 1) % 4; const kinds = (path) => on(path).map((h) => h.body.event);
     rig(code, (s) => { give(s, p, 'strike', 'guard'); give(s, q, 'guard', 'strike'); });
@@ -827,6 +878,7 @@ if (!LIVE) {
     await hook(code, t[q], 'q', { events: ['chat_dm'] }); await dm(code, t[p], 'held', q); await until(() => store(code).m.get(`mcp:hook:${q}`).pend, 'saved');
     await store(code).put(`mcp:hook:${r}`, { url: 'https://hook.test/r', secret: KEY, events: ['prompt', 'chat', 'game_over'], failures: 0, disabled: false });
     const again = await env.ROOM.restart(code); assert.deepEqual(again.mcp.hooks.get(r).events, ['prompt', 'turn', 'chat_dm', 'chat_all', 'game_over']);
+    assert.equal((await call('get_state', { room: code }, t[r])).webhook.wakeOnContinuation, false);
     assert.deepEqual((await got('q'))[0].body.newChat.map((c) => c.text), ['held']);
     await dm(code, t[p], 'old style', r); const [h] = await got('r'); assert.deepEqual(Object.keys(h.body), ['room', 'seq', 'event', 'promptType', 'fromSeat']); assert.equal(h.headers['x-crown-signature'], hmac(KEY, h.text));
     assert.equal(checkWebhook({ url: 'https://hook.test/', secret: KEY }).hook.includeState, true);
