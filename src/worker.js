@@ -366,6 +366,7 @@ export class GameRoom extends DurableObject {
     if (room.phase !== 'over') return 'The current game is still running.';
     room.phase = 'lobby';
     this.game = null;
+    this.mcp.gameClosed();
     await this.ctx.storage.delete('snap:n');
     await this.saveRoom();
     for (const c of this.conns.values()) { c.lastLog = 0; c.lastChat = 0; }

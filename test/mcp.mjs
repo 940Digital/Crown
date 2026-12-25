@@ -3,10 +3,11 @@
 //   node test/mcp.mjs http://localhost:8787  over HTTP against `npm run dev` (protocol, auth, mixed WebSocket + MCP, full bot game)
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
+import { createServer } from 'node:http';
 import { createHmac } from 'node:crypto';
 import { Game } from '../src/engine.js';
 import { ROLES, CARD_KEYS } from '../src/cards.js';
-import { TOOLS, checkWebhookUrl, checkSchema, safeEqual, sign, autoResponse, autoDue, DEFAULT_POLICY, turnOptions, promptOptions, getRules } from '../src/mcp.js';
+import { TOOLS, checkWebhook, checkWebhookUrl, checkSchema, safeEqual, sign, signature, autoResponse, autoDue, DEFAULT_POLICY, turnOptions, promptOptions, getRules } from '../src/mcp.js';
 
 const LIVE = process.argv[2] ? process.argv[2].replace(/\/$/, '') : null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -186,7 +187,7 @@ await test('initialize, ping, notifications and tools/list', async () => {
   const names = (await rpc('tools/list')).body.result.tools.map((t) => t.name);
   for (const n of ['create_room', 'join_room', 'reconnect', 'leave_room', 'configure_room', 'start_game', 'new_game', 'get_state', 'get_log', 'get_chat', 'get_rules', 'wait_for_event', 'respond_prompt',
     'play_card', 'end_turn', 'block', 'guess_role', 'forged_will', 'betray', 'discard', 'offer', 'gift_offer', 'jester_draw', 'assassin', 'use_role_ability', 'reveal', 'give', 'plague', 'claim_crown', 'ally_give',
-    'send_chat', 'set_auto_policy', 'register_webhook', 'unregister_webhook']) assert.ok(names.includes(n), n);
+    'send_chat', 'set_auto_policy', 'register_webhook', 'test_webhook', 'unregister_webhook']) assert.ok(names.includes(n), n);
   assert.equal(JSON.stringify(TOOLS).toLowerCase().includes('intercept'), false);
 });
 await test('HTTP and JSON-RPC errors', async () => {
@@ -318,8 +319,54 @@ await test('errors carry validOptions', async () => {
   assert.match(other.data.error, /another player/); assert.equal(other.data.validOptions, null);
   assert.match((await raw('block', { room: code, card: null }, t[turn.player])).data.error, /no open block/);
 });
+const HOOK = { url: 'https://hook.invalid/x?key=urlsecret', secret: 'topsecret-hmac' };
+await test('webhook and policy setup: any phase, one call, clear errors, no secrets back', async () => {
+  const { code, hostKey } = await call('create_room');
+  const full = { ...HOOK, sigFormat: 'stripe', signatureHeader: 'X-Signature', authHeader: 'X-Api-Key', authValue: 'topsecret-auth' };
+  const clean = (o) => { const s = JSON.stringify(o); assert.ok(!/topsecret|urlsecret|"authValue"|"secret"|"url"/.test(s), s); return o; };
+  const reg = { room: code, name: 'A' };
+  const bad = async (args, re, tool = 'join_room', tok = null) => { const r = await raw(tool, args, tok); assert.equal(r.isError, true, JSON.stringify(args)); assert.match(clean(r.data).error, re); };
+  // an invalid part means no seat at all
+  await bad({ ...reg, webhook: { ...HOOK, url: 'https://10.0.0.1/' } }, /public host/);
+  await bad({ ...reg, webhook: { url: HOOK.url } }, /webhook\.secret/);
+  await bad({ ...reg, webhook: { ...HOOK, nope: 1 } }, /webhook\.nope/);
+  await bad({ ...reg, webhook: HOOK, autoPolicy: { delayMinSec: 9, delayMaxSec: 2 } }, /delayMinSec/);
+  await bad({ ...reg, autoPolicy: { delayMinSec: 0 } }, /autoPolicy\.delayMinSec/);
+  const a = clean(await call('join_room', { ...reg, webhook: full, autoPolicy: { autoEndTurnOnlyDefense: true, delayMinSec: 2 } }));
+  assert.equal(a.seat, 0); assert.equal(a.autoPolicy.autoEndTurnOnlyDefense, true); assert.equal(a.autoPolicy.delayMaxSec, 8);
+  assert.deepEqual(a.webhook.events, ['prompt', 'turn', 'chat_dm', 'chat_all', 'game_over']); assert.equal(a.webhook.sigFormat, 'stripe'); assert.deepEqual(a.webhook.openPrompts, []);
+  const b = await call('join_room', { room: code, name: 'B' }); assert.deepEqual(Object.keys(b).sort(), ['seat', 'token']);
+  const reject = (args, re) => bad({ room: code, ...HOOK, ...args }, re, 'register_webhook', b.token);
+  for (const h of ['Bad Header', 'X-A\r\nX-B', 'X:Y', '', 'é']) await reject({ signatureHeader: h }, /valid header name/);
+  for (const h of ['Host', 'content-length', 'Content-Type', 'Transfer-Encoding', 'connection', 'User-Agent', 'AUTHORIZATION', 'cookie', 'CF-Connecting-IP', 'proxy-authorization', 'Sec-Fetch-Mode']) {
+    await reject({ signatureHeader: h }, /reserved/); await reject({ authHeader: h, authValue: 'topsecret-v' }, /reserved/);
+  }
+  await reject({ authHeader: 'X-Api-Key' }, /together/); await reject({ authValue: 'topsecret-v' }, /together/);
+  await reject({ authHeader: 'x-crown-signature', authValue: 'topsecret-v' }, /different/);
+  for (const authValue of ['topsecret\r\nX: y', 'topsecret\n', ' topsecret']) await reject({ authHeader: 'X-Api-Key', authValue }, /printable/);
+  await reject({ authHeader: 'X-Api-Key', authValue: 'topsecret'.repeat(200) }, /characters/);
+  await reject({ sigFormat: 'md5' }, /one of/); await reject({ events: ['dm'] }, /one of/);
+  await bad({ room: code }, /no webhook/, 'test_webhook', b.token);
+  const lobby = clean(await call('register_webhook', { room: code, ...HOOK, events: ['chat'] }, b.token));
+  assert.equal(lobby.ok, true); assert.deepEqual(lobby.events, ['chat_dm', 'chat_all']); assert.equal(lobby.sigFormat, 'raw'); assert.equal(lobby.signatureHeader, 'X-Crown-Signature');
+  // reconnect: neither part changes if one is wrong
+  await bad({ room: code, autoPolicy: { delayMinSec: 1 }, webhook: { ...HOOK, url: 'http://x.com' } }, /https/, 'reconnect', a.token);
+  const again = clean(await call('reconnect', { room: code, autoPolicy: { delayMinSec: 4 }, webhook: { ...HOOK, events: ['turn'] } }, a.token));
+  assert.deepEqual([again.seat, again.phase, again.autoPolicy.delayMinSec, again.autoPolicy.autoEndTurnOnlyDefense, again.webhook.events.join()], [0, 'lobby', 4, true, 'turn']);
+  // an unreachable endpoint is reported, and does not count against the webhook
+  const ping = await raw('test_webhook', { room: code }, a.token);
+  assert.equal(ping.data.ok, false); assert.ok(ping.data.error); assert.equal(typeof ping.data.deliveryMs, 'number'); clean(ping.data);
+  const st = clean(await call('get_state', { room: code }, a.token));
+  assert.equal(st.webhook.failures, 0); assert.equal(st.webhook.disabled, false); assert.equal(st.webhook.lastError, ping.data.error);
+  await call('unregister_webhook', { room: code }, a.token); assert.equal((await call('get_state', { room: code }, a.token)).webhook, undefined);
+  // everyone else learns nothing about it, in the lobby or at the table
+  for (const name of ['C', 'D']) await call('join_room', { room: code, name });
+  await call('start_game', { room: code }, hostKey);
+  const other = clean(await call('get_state', { room: code }, a.token)); assert.ok(!JSON.stringify(other).includes('webhook'));
+  assert.equal(clean(await call('register_webhook', { room: code, ...full }, b.token)).ok, true);
+});
 const games = LIVE ? [['market', 4]] : [['classic', 4], ['market', 4], ['classic', 8], ['market', 6]];
-await Promise.all(games.map(([mode, seats]) => test(`${seats} MCP bots play a full ${mode} game`, async () => {
+const playing = Promise.all(games.map(([mode, seats]) => test(`${seats} MCP bots play a full ${mode} game`, async () => {
   const { code, hostKey, t } = await table({ mode, seats });
   const stats = { calls: 0, events: {} };
   const ends = await Promise.all(t.map((tok, i) => playBot(code, tok, stats, i === 0)));
@@ -329,6 +376,7 @@ await Promise.all(games.map(([mode, seats]) => test(`${seats} MCP bots play a fu
 })));
 
 if (LIVE) {
+  await playing;
   await test('WebSocket players and MCP players share a table', async () => {
     const { code, hostKey } = await (await fetch(`${LIVE}/api/rooms`, { method: 'POST' })).json();
     const ws = new WebSocket(`${LIVE.replace(/^http/, 'ws')}/api/rooms/${code}/ws`);
@@ -374,6 +422,13 @@ if (!LIVE) {
     assert.equal(P.autoEndTurnOnlyDefense, false); assert.ok(!Object.keys(P).some((k) => /intercept/i.test(k)));
     assert.equal(autoDue(1000, 1e6, P, () => 0), 4000); assert.equal(autoDue(1000, 1e6, P, () => 1), 9000);
     assert.equal(autoDue(1000, 5000, P, () => 1), 4000); assert.equal(autoDue(1000, 1200, P, () => 1), 1000);
+    // Whenever the deadline leaves room for it, the shortest delay is kept.
+    for (let i = 0; i < 20000; i++) {
+      const delayMinSec = 1 + Math.random() * 59; const delayMaxSec = delayMinSec + Math.random() * (60 - delayMinSec); const now = 1.8e12 + i;
+      const deadline = now + Math.ceil(delayMinSec * 1000 + 1000 + Math.random() ** 4 * 3e5) + 1;
+      const due = autoDue(now, deadline, { delayMinSec, delayMaxSec });
+      assert.ok(due >= Math.floor(now + delayMinSec * 1000) && due <= Math.ceil(now + delayMaxSec * 1000) && due <= deadline - 1000, `${delayMinSec} ${delayMaxSec} ${due - now} ${deadline - now}`);
+    }
   });
   await test('auto-pass only when there is nothing to choose', () => {
     const g = new Game(Game.newState(['a', 'b', 'c', 'd'], 7)); const s = g.s; const p = s.turn.player; const q = (p + 1) % 4;
@@ -461,6 +516,14 @@ if (!LIVE) {
     await sleep(1300);
     assert.ok(obj(a.code).game.s.prompts.some((x) => x.id === s1.pr.id), 'still waiting for the player');
   });
+  await test('raising the delay also applies to a pass already planned', async () => {
+    const { code, t } = await table(); const set = (tok, a, b) => call('set_auto_policy', { room: code, delayMinSec: a, delayMaxSec: b }, tok);
+    for (const tok of t) await set(tok, 1, 1);
+    const { q } = await strike(code, t, ['foresight']); const now = Date.now();
+    await set(t[q], 3, 8); const [e] = obj(code).mcp.auto;
+    assert.ok(e.due >= now + 3000 && e.due <= Date.now() + 8000); assert.equal(store(code).at, e.due);
+    await set(t[q], 3, 8); assert.equal(obj(code).mcp.auto[0], e, 'the same policy again does not postpone it');
+  });
   await test('auto end of turn is called off when an ally hands over a playable card', async () => {
     const { code, t } = await table(); const g = obj(code).game; const p = g.s.turn.player; const ally = (p + 1) % 4; let card;
     await call('set_auto_policy', { room: code, autoEndTurnOnlyDefense: true, delayMinSec: 1, delayMaxSec: 1 }, t[p]);
@@ -512,46 +575,266 @@ if (!LIVE) {
     assert.ok(!JSON.stringify(await call('get_state', { room: code }, t[2])).includes('topsecret'));
   });
 
-  const realFetch = globalThis.fetch; let hits = []; let answer = () => 200;
-  globalThis.fetch = async (url, init) => { hits.push({ url, ...init, at: Date.now() }); return new Response(null, { status: answer(), headers: { location: 'https://10.0.0.1/' } }); };
-  await test('webhooks: signed, minimal, only for what the seat may know', async () => {
-    const { code, t } = await table(); hits = []; const p = obj(code).game.s.turn.player; const q = (p + 1) % 4; const r = (p + 2) % 4;
-    assert.equal((await raw('register_webhook', { room: code, url: 'https://10.0.0.1/', secret: 'longenough' }, t[q])).isError, true);
-    assert.equal((await raw('register_webhook', { room: code, url: 'https://hook.test/', secret: 'short' }, t[q])).isError, true);
-    const out = await call('register_webhook', { room: code, url: 'https://hook.test/q', secret: 'longenough' }, t[q]);
-    assert.ok(!JSON.stringify(out).includes('longenough'));
-    await call('register_webhook', { room: code, url: 'https://hook.test/r', secret: 'longenough', events: ['chat'] }, t[r]);
-    await strike(code, t, ['guard']); await until(() => hits.length === 1, 'prompt webhook');
-    const h = hits[0]; const body = JSON.parse(h.body);
-    assert.equal(h.url, 'https://hook.test/q'); assert.equal(h.redirect, 'manual'); assert.deepEqual(body, { room: code, seq: body.seq, event: 'prompt', promptType: 'block', fromSeat: p });
-    assert.equal(h.headers['x-crown-signature'], createHmac('sha256', 'longenough').update(h.body).digest('hex'));
-    hits = []; await call('send_chat', { room: code, text: 'hush', to: [r] }, t[p]); await sleep(50);
-    assert.deepEqual(hits.map((x) => x.url), ['https://hook.test/r']); assert.ok(!hits[0].body.includes('hush'));
-    // a prompt the server will pass by itself needs nobody's attention
-    await call('unregister_webhook', { room: code }, t[q]); hits = []; await call('send_chat', { room: code, text: 'all' }, t[p]); await sleep(50);
-    assert.deepEqual(hits.map((x) => x.url), ['https://hook.test/r']);
-    // game over reaches every hook that asked for it
-    await call('register_webhook', { room: code, url: 'https://hook.test/q', secret: 'longenough' }, t[q]); hits = [];
-    rig(code, (s, g) => { try { g.win([p], 'done'); } catch { /* GameOver */ } }); await sleep(50);
-    assert.deepEqual(hits.map((x) => JSON.parse(x.body).event), ['game_over']);
+  // A real HTTP receiver. Webhook URLs must be public, so https://hook.test/<path> is routed to it.
+  let hits = []; let answer = () => 200;
+  const server = createServer((req, res) => {
+    const parts = []; req.on('data', (d) => parts.push(d));
+    req.on('end', async () => {
+      const text = Buffer.concat(parts).toString();
+      const hit = { path: req.url.slice(1), method: req.method, headers: req.headers, text, body: JSON.parse(text), at: Date.now() }; hits.push(hit);
+      res.writeHead(await answer(hit), { location: 'https://10.0.0.1/' }); res.end('ignored');
+    });
   });
-  await test('webhooks: retry three times on the alarm, then turn off after repeated failures', async () => {
-    const { code, t } = await table(); const g = obj(code); const m = g.mcp; const p = g.game.s.turn.player; const q = (p + 1) % 4;
-    await call('register_webhook', { room: code, url: 'https://hook.test/down', secret: 'longenough', events: ['chat'] }, t[q]);
-    answer = () => 302; hits = [];
-    for (let round = 1; round <= 3; round++) {
-      await call('send_chat', { room: code, text: `m${round}` }, t[p]); await until(() => m.hookq.length === 1, 'queued');
-      assert.ok(m.hookq[0].due - Date.now() > 4000); assert.equal(store(code).at, m.hookq[0].due); assert.equal(store(code).m.get('mcp:hookq').length, 1);
-      for (let k = 1; k <= 3; k++) { m.hookq[0].due = 0; const n = hits.length; await g.alarm(); await until(() => hits.length === n + 1, 'retry'); await sleep(5); }
-      assert.equal(hits.length, 4 * round); assert.equal(m.hookq.length, 0); assert.equal(m.hooks.get(q).failures, round);
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url, init) => { assert.equal(init.redirect, 'manual'); return realFetch(String(url).replace('https://hook.test', `http://127.0.0.1:${server.address().port}`), init); };
+  const hmac = (secret, s) => createHmac('sha256', secret).update(s).digest('hex');
+  const KEY = 'longenough';
+  const hook = (code, tok, path, more = {}) => call('register_webhook', { room: code, url: `https://hook.test/${path}`, secret: KEY, ...more }, tok);
+  const on = (path) => hits.filter((h) => h.path === path);
+  const got = (path, n = 1) => until(() => on(path).length >= n && on(path), `${n} on /${path}, have ${JSON.stringify(hits.map((h) => [h.path, h.body.event]))}`);
+  const quiet = () => sleep(120);
+  const dm = (code, tok, text, ...to) => call('send_chat', { room: code, text, ...(to.length ? { to } : {}) }, tok);
+  const settled = (m, seat) => until(() => { const h = m.hooks.get(seat); return h.lastStatus && !m.hookq.length && !h.pend; }, 'settled');
+  const quietRooms = () => { for (const { obj: { mcp } } of env.ROOM.all.values()) { mcp.hooks.clear(); mcp.hookq = []; } };
+  const hookTest = (name, fn) => test(name, () => { quietRooms(); return fn(); });
+  const fresh = () => { hits = []; answer = () => 200; };
+  // Make the retries due now, then wait for them to be sent.
+  const retryNow = async (code) => { const m = obj(code).mcp; for (const e of m.hookq) e.due = 0; await obj(code).alarm(); await quiet(); };
+
+  await hookTest('webhooks: raw signature by default, only for what the seat may know', async () => {
+    const { code, t } = await table(); fresh(); const p = obj(code).game.s.turn.player; const [q, r] = [(p + 1) % 4, (p + 2) % 4];
+    await hook(code, t[q], 'q', { includeState: false }); await hook(code, t[r], 'r', { events: ['chat'], includeState: false });
+    await strike(code, t, ['guard']); const [h] = await got('q');
+    assert.equal(h.method, 'POST'); assert.deepEqual(h.body, { room: code, seq: h.body.seq, event: 'prompt', promptType: 'block', fromSeat: p });
+    assert.equal(h.headers['x-crown-signature'], hmac(KEY, h.text)); assert.equal(h.headers['content-type'], 'application/json');
+    assert.equal(h.headers['user-agent'], 'Crown-Webhook/1.0 (+https://github.com/940Digital/Crown)');
+    await dm(code, t[p], 'hush', r); const [c] = await got('r');
+    assert.deepEqual([c.body.event, c.body.fromSeat], ['chat_dm', p]); assert.ok(!c.text.includes('hush')); assert.equal(on('q').length, 1);
+    fresh(); rig(code, (s, g) => { try { g.win([p], 'done'); } catch { /* GameOver */ } }); await got('q'); await quiet();
+    assert.deepEqual(hits.map((x) => [x.path, x.body.event]), [['q', 'game_over']]);
+  });
+  await hookTest('webhooks: stripe signature, own headers, auth header, nothing leaks', async () => {
+    assert.equal(await signature('stripe', 'k', '{}', 1700000000), `t=1700000000,v1=${hmac('k', '1700000000.{}')}`);
+    const { code, hostKey, t } = await table(); fresh(); const p = obj(code).game.s.turn.player; const q = (p + 1) % 4;
+    const logs = []; const real = { ...console }; for (const k of ['log', 'warn', 'error', 'info']) console[k] = (...a) => logs.push(a.join(' '));
+    let outs;
+    try {
+      answer = () => 500;
+      outs = [await hook(code, t[q], 'q?k=urlsecret', { sigFormat: 'stripe', signatureHeader: 'X-Grok-Signature', authHeader: 'X-Api-Key', authValue: 'auth-secret-9' })];
+      await strike(code, t, ['guard']); await got('q?k=urlsecret');
+      outs.push((await raw('test_webhook', { room: code }, t[q])).data, await call('reconnect', { room: code }, t[q]));
+      for (const tok of t) outs.push(await call('get_state', { room: code }, tok));
+    } finally { Object.assign(console, real); }
+    assert.equal(hits.length, 2);
+    for (const h of hits) {
+      const [, ts, v1] = h.headers['x-grok-signature'].match(/^t=(\d{10}),v1=([0-9a-f]{64})$/);
+      assert.equal(v1, hmac(KEY, `${ts}.${h.text}`)); assert.ok(Math.abs(Date.now() / 1000 - Number(ts)) < 5);
+      assert.equal(h.headers['x-crown-signature'], undefined); assert.equal(h.headers['x-api-key'], 'auth-secret-9');
+      for (const s of [KEY, 'auth-secret-9', hostKey, ...t]) assert.ok(!h.text.includes(s));
     }
+    for (const s of [KEY, 'auth-secret-9', 'urlsecret', 'authValue']) { assert.ok(!JSON.stringify(outs).includes(s), s); assert.ok(!logs.join().includes(s), s); }
+    outs.slice(-4).forEach((st, i) => assert.equal(Object.hasOwn(st, 'webhook'), i === q));
+  });
+  await hookTest('test_webhook: reports the result and never disables the webhook', async () => {
+    const { code, t } = await table({ start: false }); fresh(); await hook(code, t[0], 'a', { sigFormat: 'stripe' });
+    const ping = async () => (await raw('test_webhook', { room: code }, t[0])).data;
+    const ok = await ping(); assert.deepEqual(Object.keys(ok).sort(), ['deliveryMs', 'ok', 'status']); assert.deepEqual([ok.ok, ok.status], [true, 200]);
+    assert.deepEqual(hits[0].body, { event: 'test', room: code, seq: 0 }); const [, ts, v1] = hits[0].headers['x-crown-signature'].match(/^t=(\d+),v1=(.+)$/); assert.equal(v1, hmac(KEY, `${ts}.${hits[0].text}`));
+    for (const status of [401, 404, 500, 503, 302]) { answer = () => status; const r = await ping(); assert.deepEqual([r.ok, r.status], [false, status]); assert.match(r.error, new RegExp(status)); }
+    const m = obj(code).mcp; assert.equal(hits.length, 6, 'no retries'); assert.equal(m.hookq.length, 0);
+    const { webhook: w } = await call('get_state', { room: code }, t[0]); assert.deepEqual([w.failures, w.disabled, w.lastStatus], [0, false, 302]); assert.ok(w.lastOkAt);
+  });
+  await hookTest('webhooks: 429, 5xx and network errors are retried twice, then the webhook turns off after 3 failures', async () => {
+    const { code, t } = await table(); fresh(); const g = obj(code); const m = g.mcp; const p = g.game.s.turn.player; const q = (p + 1) % 4;
+    await hook(code, t[q], 'down', { events: ['chat_all'] }); const codes = [429, 503, 500]; const seen = [];
+    for (let round = 1; round <= 3; round++) {
+      answer = () => codes[round - 1]; const n0 = hits.length;
+      await dm(code, t[p], `m${round}`); await got('down', n0 + 1); await until(() => m.hookq.length === 1, 'queued');
+      let wait = m.hookq[0].due - Date.now(); assert.ok(wait > 1500 && wait <= 2000, `${wait}`); assert.equal(store(code).at, m.hookq[0].due); assert.equal(store(code).m.get('mcp:hookq').length, 1);
+      await retryNow(code); wait = m.hookq[0].due - Date.now(); assert.ok(wait > 9000 && wait <= 10000, `${wait}`);
+      await retryNow(code); assert.equal(m.hookq.length, 0); assert.equal(hits.length, n0 + 3); assert.equal(m.hooks.get(q).failures, round); seen.push(hits.at(-1).body.newChat.length);
+    }
+    assert.deepEqual(seen, [1, 2, 3], 'chat that never arrived is offered again');
     assert.equal(m.hooks.get(q).disabled, true); assert.equal(store(code).m.get(`mcp:hook:${q}`).disabled, true);
-    await call('send_chat', { room: code, text: 'm4' }, t[p]); await sleep(30); assert.equal(hits.length, 12);
-    answer = () => 200; await call('register_webhook', { room: code, url: 'https://hook.test/up', secret: 'longenough' }, t[q]);
-    await call('send_chat', { room: code, text: 'm5' }, t[p]); await sleep(30); assert.equal(hits.length, 13); assert.equal(m.hookq.length, 0);
+    await dm(code, t[p], 'm4'); await sleep(2200); assert.equal(hits.length, 9);
+    fresh(); await hook(code, t[q], 'up'); assert.equal(m.hooks.get(q).disabled, false);
+    await dm(code, t[p], 'm5'); const [h] = await got('up'); assert.deepEqual(h.body.newChat.map((c) => c.text), ['m1', 'm2', 'm3', 'm4', 'm5']);
+  });
+  await hookTest('webhooks: other 4xx and redirects are final', async () => {
+    for (const status of [400, 401, 403, 404, 302]) {
+      const { code, t } = await table(); fresh(); answer = () => status; await hook(code, t[0], 'x', { events: ['game_over'] });
+      rig(code, (s, g) => { try { g.win([0], 'done'); } catch { /* GameOver */ } }); await got('x'); await quiet();
+      const m = obj(code).mcp; assert.equal(hits.length, 1); assert.equal(m.hookq.length, 0, `${status}`); assert.equal(m.hooks.get(0).failures, 1);
+    }
+  });
+  await hookTest('webhooks: an endpoint that never answers holds nobody up', async () => {
+    const { code, t } = await table(); fresh(); let release; const held = new Promise((r) => { release = r; }); answer = () => held.then(() => 200);
+    for (const [i, tok] of t.entries()) await hook(code, tok, `s${i}`);
+    const t0 = Date.now(); const { p, q } = await strike(code, t, ['guard']);
+    await call('block', { room: code, card: null }, t[q]); await call('guess_role', { room: code, role: 'King' }, t[p]);
+    assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0} ms`); assert.ok(hits.length < 10); release(); await quiet();
+    fresh(); answer = () => new Promise(() => {}); const slow = (await raw('test_webhook', { room: code }, t[q])).data;
+    assert.equal(slow.ok, false); assert.equal(slow.status, null); assert.match(slow.error, /5 seconds/); assert.ok(slow.deliveryMs >= 4900 && slow.deliveryMs < 6000);
+  });
+  await hookTest('webhooks: a prompt the server passes wakes nobody', async () => {
+    // block, and then the real decision that follows it
+    const a = await table(); fresh();
+    for (const [i, tok] of a.t.entries()) await call('reconnect', { room: a.code, autoPolicy: { delayMinSec: 1, delayMaxSec: 1.2 }, webhook: { url: `https://hook.test/a${i}`, secret: KEY } }, tok);
+    const t0 = Date.now(); const { p, q } = await strike(a.code, a.t, ['foresight']); const [g] = await got(`a${p}`);
+    assert.equal(g.body.promptType, 'guess'); assert.ok(g.at - t0 >= 1000); assert.equal(on(`a${q}`).length, 0);
+    // forgedWill: only the player holding it is woken
+    const b = await table(); fresh(); await dieWith(b, true); const holder = (b.p + 2) % 4; const without = (b.p + 3) % 4;
+    const [w] = await got(`b${holder}`); assert.equal(w.body.promptType, 'forgedWill'); await quiet(); assert.equal(on(`b${without}`).length, 0); assert.ok(obj(b.code).mcp.auto.some((e) => e.seat === without));
+    // betray
+    const c = await table({ mode: 'market' }); fresh(); const cp = obj(c.code).game.s.turn.player; const cq = (cp + 1) % 4; let card;
+    rig(c.code, (s) => { [card] = give(s, cp, 'guard', 'strike'); give(s, cq, 'poisonBlade'); });
+    await call('set_auto_policy', { room: c.code, delayMinSec: 1, delayMaxSec: 1.2 }, c.t[cq]); await hook(c.code, c.t[cq], 'cq');
+    await call('give', { room: c.code, to: cq, cards: [card] }, c.t[cp]); await got('cq'); await call('gift_offer', { room: c.code, accept: true }, c.t[cq]);
+    assert.equal(obj(c.code).game.s.prompts[0].type, 'betray'); await until(() => obj(c.code).game.s.prompts[0].type !== 'betray', 'betray passed');
+    assert.deepEqual(on('cq').map((x) => x.body.promptType), ['giftOffer']);
+    // turn
+    const d = await table(); fresh(); const dp = obj(d.code).game.s.turn.player; const dq = (dp + 1) % 4;
+    await hook(d.code, d.t[dq], 'dq'); await call('set_auto_policy', { room: d.code, autoEndTurnOnlyDefense: true, delayMinSec: 1, delayMaxSec: 1.2 }, d.t[dq]);
+    rig(d.code, (s) => { give(s, dp, 'guard'); give(s, dq, 'guard'); s.players[dq].role = 'Queen'; });
+    await call('end_turn', { room: d.code }, d.t[dp]); assert.equal(obj(d.code).game.s.turn.player, dq); assert.equal(obj(d.code).mcp.auto[0].seat, dq); await sleep(900); assert.equal(on('dq').length, 0);
+  });
+  // p kills the next seat; the seat after that holds Forged Will. Everyone has a webhook.
+  async function dieWith(x, policy) {
+    const g = obj(x.code).game; const p = x.p = g.s.turn.player; const v = (p + 1) % 4; const r = (p + 2) % 4; let cards;
+    for (const [i, tok] of x.t.entries()) { if (policy) await call('set_auto_policy', { room: x.code, autoEndTurnOnlyDefense: true, delayMinSec: 5, delayMaxSec: 5 }, tok); await hook(x.code, tok, `b${i}`); }
+    rig(x.code, (s) => { cards = give(s, p, 'strike', 'poisonBlade'); give(s, v, 'guard', 'foresight'); give(s, r, 'forgedWill'); give(s, (p + 3) % 4, 'foresight'); s.players[v].role = 'Queen'; });
+    await call('play_card', { room: x.code, card: cards[0], blade: cards[1], target: v }, x.t[p]); await call('block', { room: x.code, card: null }, x.t[v]);
+  }
+  await hookTest('webhooks: every decision with a real choice wakes its player at once', async () => {
+    const seen = [];
+    // Every auto-pass is on, so anything suppressed by mistake would show up here.
+    const setup = async (mode, fn) => {
+      const x = await table({ mode }); fresh(); x.p = obj(x.code).game.s.turn.player; x.q = (x.p + 1) % 4; let ids;
+      for (const [i, tok] of x.t.entries()) await call('reconnect', { room: x.code, autoPolicy: { autoEndTurnOnlyDefense: true, delayMinSec: 30, delayMaxSec: 30 }, webhook: { url: `https://hook.test/${i}`, secret: KEY } }, tok);
+      rig(x.code, (s) => { ids = fn(s, x); }); await quiet(); fresh(); x.ids = ids; x.do = (seat, tool, args) => { fresh(); x.at = Date.now(); return call(tool, { room: x.code, ...args }, x.t[seat]); };
+      x.wakes = async (seat, type, event = 'prompt') => {
+        const h = (await got(`${seat}`)).find((y) => y.body.promptType === type); assert.ok(h, `${type}: ${JSON.stringify(on(`${seat}`).map((y) => y.body.promptType))}`);
+        assert.ok(h.at - x.at < 500, `${type} took ${h.at - x.at} ms`); assert.equal(h.body.event, event); assert.ok(h.body.prompts.some((y) => y.type === type)); assert.ok(h.body.deadlineMs > 0);
+        assert.equal(on(`${seat}`).filter((y) => y.body.promptType === type).length, 1); seen.push(type); return h.body;
+      };
+      return x;
+    };
+    let x = await setup('classic', (s, { p, q }) => { const h = give(s, p, 'strike', 'banish'); give(s, q, 'guard'); return h; });
+    await x.do(x.p, 'play_card', { card: x.ids[0], target: x.q }); const b = await x.wakes(x.q, 'block'); assert.equal(b.prompts[0].options.length, 1); assert.equal(b.fromSeat, x.p);
+    await x.do(x.q, 'block', { card: null }); await x.wakes(x.p, 'guess');
+    x = await setup('classic', (s, { p }) => give(s, p, 'pact', 'strike'));
+    await x.do(x.p, 'play_card', { card: x.ids[0], mode: 'offer', target: x.q }); await x.wakes(x.q, 'offer');
+    x = await setup('market', (s, { p, q }) => { const h = give(s, p, 'guard', 'strike'); give(s, q, 'betray', 'poisonBlade'); return h; });
+    await x.do(x.p, 'give', { to: x.q, cards: [x.ids[0]] }); await x.wakes(x.q, 'giftOffer');
+    await x.do(x.q, 'gift_offer', { accept: true }); const y = await x.wakes(x.q, 'betray'); assert.equal(y.prompts[0].options.length, 1); assert.equal(y.prompts[0].blades.length, 1);
+    x = await setup('classic', (s, { p, q }) => { const h = give(s, p, 'strike', 'poisonBlade'); give(s, q, 'guard', 'foresight'); give(s, (p + 2) % 4, 'forgedWill'); s.players[q].role = 'Queen'; return h; });
+    await x.do(x.p, 'play_card', { card: x.ids[0], blade: x.ids[1], target: x.q }); await x.do(x.q, 'block', { card: null }); await x.wakes((x.p + 2) % 4, 'forgedWill');
+    x = await setup('classic', (s, { p }) => { give(s, p, 'strike'); while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => s.cards[id] !== 'strike'), 1)[0]); s.players[p].role = 'Queen'; });
+    await x.do(x.p, 'end_turn'); const { prompts: [d] } = await x.wakes(x.p, 'discard');
+    await x.do(x.p, 'discard', { cards: d.options.slice(0, d.count) });
+    if (!obj(x.code).mcp.isAuto(obj(x.code).game.s.prompts[0])) { const n = await x.wakes(x.q, 'turn', 'turn'); assert.equal(n.turn.player, x.q); }
+    x = await setup('classic', (s, { p, q }) => { give(s, p, 'strike'); give(s, q, 'strike'); s.discard.push(s.actionDeck.pop()); Object.assign(s.players[p], { role: 'Jester', revealed: true }); });
+    await x.do(x.p, 'end_turn'); await x.wakes(x.p, 'jesterDraw');
+    x = await setup('classic', (s, { p, q }) => { give(s, p, 'strike'); give(s, q, 'strike'); Object.assign(s.players[p], { role: 'Assassin', revealed: true }); });
+    await x.do(x.p, 'end_turn'); await x.wakes(x.p, 'assassin');
+    await x.do(x.p, 'assassin', { target: null }); await x.wakes(x.q, 'turn', 'turn');
+    assert.deepEqual([...new Set(seen)].sort(), ['assassin', 'betray', 'block', 'discard', 'forgedWill', 'giftOffer', 'guess', 'jesterDraw', 'offer', 'turn']);
+  });
+  await hookTest('webhooks: events split into turn, prompt, chat_dm, chat_all, with chat for both', async () => {
+    const { code, t } = await table(); fresh(); const p = obj(code).game.s.turn.player; const q = (p + 1) % 4; const kinds = (path) => on(path).map((h) => h.body.event);
+    rig(code, (s) => { give(s, p, 'strike', 'guard'); give(s, q, 'guard', 'strike'); });
+    await hook(code, t[p], 'dm', { events: ['chat_dm'] }); await hook(code, t[q], 'all', { events: ['chat_all'] }); await hook(code, t[(p + 2) % 4], 'both', { events: ['chat'] }); await hook(code, t[(p + 3) % 4], 'def');
+    await dm(code, t[q], 'table'); await dm(code, t[p], 'table too'); await sleep(2300);
+    assert.deepEqual([kinds('dm'), kinds('all'), kinds('both'), kinds('def')], [[], ['chat_all'], ['chat_all'], ['chat_all']]);
+    fresh(); const r = (p + 2) % 4; const s3 = (p + 3) % 4;
+    await dm(code, t[q], 'x', p); await dm(code, t[p], 'y', q, r); await dm(code, t[p], 'z', s3); await sleep(2300);
+    assert.deepEqual([kinds('dm'), kinds('all'), kinds('both'), kinds('def')], [['chat_dm'], [], ['chat_dm'], ['chat_dm']]);
+    // turn and prompt are separate subscriptions
+    await hook(code, t[q], 'turnonly', { events: ['turn'] }); fresh(); await strike(code, t, ['guard', 'banish']); await quiet(); assert.equal(on('turnonly').length, 0);
+    assert.deepEqual((await hook(code, t[q], 'promptonly', { events: ['prompt'] })).openPrompts.map((x) => x.type), ['block']);
+    await call('block', { room: code, card: obj(code).game.s.players[q].hand[0] }, t[q]); await hook(code, t[q], 'turnonly', { events: ['turn'] }); await call('end_turn', { room: code }, t[p]); await got('turnonly'); await quiet();
+    assert.deepEqual(kinds('turnonly'), ['turn']); assert.deepEqual(kinds('promptonly'), []);
+  });
+  await hookTest('webhooks: a burst of chat makes one delivery; a decision takes waiting chat along', async () => {
+    const { code, t } = await table(); fresh(); const m = obj(code).mcp; const p = obj(code).game.s.turn.player; const [q, r] = [(p + 1) % 4, (p + 2) % 4];
+    await hook(code, t[q], 'q'); await hook(code, t[r], 'r'); const t0 = Date.now();
+    for (const x of ['one', 'two', 'three']) await dm(code, t[p], x, q);
+    assert.equal(store(code).at, m.hooks.get(q).pend.due); assert.equal(hits.length, 0);
+    const [h] = await got('q'); assert.ok(h.at - t0 >= 1950 && h.at - t0 < 2600, `${h.at - t0} ms`); assert.equal(h.body.event, 'chat_dm'); assert.deepEqual(h.body.newChat.map((c) => c.text), ['one', 'two', 'three']);
+    await sleep(2200); assert.equal(hits.length, 1);
+    // merged into the block, sent at once, and not repeated
+    fresh(); await dm(code, t[p], 'four', q); await dm(code, t[p], 'mixed'); const t1 = Date.now(); await strike(code, t, ['guard']); const [b] = await got('q');
+    assert.ok(b.at - t1 < 500); assert.equal(b.body.event, 'prompt'); assert.deepEqual(b.body.newChat.map((c) => c.text), ['four', 'mixed']); await sleep(2300); assert.equal(on('q').length, 1);
+    assert.deepEqual(on('r').map((x) => x.body.newChat.map((c) => c.text)), [['mixed']]);
+    // more than fits: the latest 20
+    fresh(); for (let i = 0; i < 25; i++) await dm(code, t[p], `n${i} ${'é'.repeat(390)}`, q);
+    const [big] = await got('q'); assert.equal(big.body.newChat.length, 20); assert.match(big.body.newChat.at(-1).text, /^n24/); assert.ok(big.body.recentLog.length <= 10); assert.ok(big.text.length < 20000);
+    // so does the end of the game
+    await settled(m, q); fresh(); await dm(code, t[p], 'gg', q); rig(code, (s, g) => { try { g.win([p], 'done'); } catch { /* GameOver */ } }); const [end] = await got('q');
+    assert.equal(end.body.event, 'game_over'); assert.deepEqual(end.body.newChat.map((c) => c.text), ['gg']); await sleep(2200); assert.equal(on('q').length, 1);
+  });
+  await hookTest('webhooks: nothing is announced twice, and a retry for a closed prompt is dropped', async () => {
+    const { code, t } = await table(); fresh(); const m = obj(code).mcp; const p = obj(code).game.s.turn.player; const q = (p + 1) % 4;
+    await hook(code, t[q], 'q'); answer = () => 503; const { pr } = await strike(code, t, ['guard']);
+    for (let i = 0; i < 5; i++) { obj(code).game.changed(); await call('get_state', { room: code }, t[q]); } await quiet();
+    assert.equal(hits.length, 1); assert.equal(m.hookq.length, 1);
+    await retryNow(code); assert.equal(hits.length, 2, 'still open: retried'); assert.equal(hits[1].body.prompts[0].id, pr.id);
+    await call('block', { room: code, card: null }, t[q]); await retryNow(code); assert.equal(hits.length, 2, 'closed: dropped'); assert.equal(m.hookq.length, 0); assert.equal(store(code).m.get('mcp:hookq').length, 0); assert.equal(m.hooks.get(q).failures, 0);
+    // chat that rode along with the dropped prompt still arrives
+    const c = await table(); fresh(); answer = () => 503; const cp = obj(c.code).game.s.turn.player; const cq = (cp + 1) % 4; await hook(c.code, c.t[cq], 'cq');
+    await dm(c.code, c.t[cp], 'keep me', cq); await strike(c.code, c.t, ['guard']); await got('cq'); await until(() => obj(c.code).mcp.hookq.length === 1, 'queued'); await call('block', { room: c.code, card: null }, c.t[cq]);
+    fresh(); await retryNow(c.code); const [k] = await got('cq'); assert.equal(k.body.event, 'chat_dm'); assert.deepEqual(k.body.newChat.map((x) => x.text), ['keep me']);
+    // planning a pass for a prompt whose delivery failed also calls the retry off
+    const b = await table(); fresh(); answer = () => 503; const x = (obj(b.code).game.s.turn.player + 1) % 4; await hook(b.code, b.t[x], 'x'); await strike(b.code, b.t, ['foresight']); await until(() => obj(b.code).mcp.hookq.length === 1, 'queued');
+    await call('set_auto_policy', { room: b.code, delayMinSec: 30, delayMaxSec: 30 }, b.t[x]); await retryNow(b.code); assert.equal(hits.length, 1); assert.equal(obj(b.code).mcp.hookq.length, 0);
+  });
+  await hookTest('webhooks: the body shows a seat its own view and nothing else', async () => {
+    for (const mode of ['classic', 'market']) {
+      const { code, hostKey, t } = await table({ mode }); fresh(); const g = obj(code).game; const p = g.s.turn.player; const a = (p + 1) % 4; const others = [0, 1, 2, 3].filter((i) => i !== a);
+      if (g.s.players[a].role === 'Fraud') g.s.players[a].role = 'Queen'; // a Fraud is shown role names to copy
+      const paths = t.map((_, i) => `seat${i}`); for (const [i, tok] of t.entries()) await hook(code, tok, paths[i], { authHeader: 'X-Key', authValue: `auth-${i}-value` });
+      await dm(code, t[p], 'for you', a); await dm(code, t[p], 'NOT-FOR-A', (p + 2) % 4); await dm(code, t[(p + 2) % 4], 'everyone'); g.log('SECRET-LINE', { vis: [p], kind: 'private' }); g.log('MY-LINE', { vis: [a], kind: 'private' });
+      await strike(code, t, ['guard', 'foresight']); const [h] = await got(paths[a]); const { body, text } = h;
+      assert.deepEqual(Object.keys(body), ['room', 'seq', 'event', 'promptType', 'fromSeat', 'deadlineMs', 'turn', 'myRole', 'myHand', 'legal', 'prompts', 'recentLog', 'newChat']);
+      assert.equal(body.myRole, g.s.players[a].role); assert.deepEqual(body.myHand.map((c) => c.key), ['guard', 'foresight']); assert.ok(body.legal);
+      assert.equal(body.prompts.length, 1); assert.equal(body.prompts[0].player, a); assert.deepEqual(body.newChat.map((c) => c.text), ['for you', 'everyone']); assert.ok(body.recentLog.length <= 10); assert.ok(body.recentLog.some((e) => e.text === 'MY-LINE' && e.private));
+      for (const s of ['SECRET-LINE', 'NOT-FOR-A', 'auth-', KEY, hostKey, ...t, '"vis"', 'webhook', 'hook.test']) assert.ok(!text.includes(s), s);
+      const mine = new Set(g.s.players[a].hand);
+      for (const o of others) {
+        for (const id of g.s.players[o].hand) if (!mine.has(id)) assert.ok(!text.includes(`"${id}"`), `card ${id} of seat ${o}`);
+        assert.ok(!text.includes(g.s.players[o].role) || ['King', body.myRole].includes(g.s.players[o].role), `role ${g.s.players[o].role}`);
+      }
+      // being sent a body does not count as having looked
+      assert.equal((await call('wait_for_event', { room: code, since_seq: g.s.seq, timeout_sec: 0 }, t[a])).event, 'prompt');
+    }
+  });
+  await hookTest('webhooks: unregistering clears waiting chat and retries; chat numbering restarts cleanly', async () => {
+    const { code, hostKey, t } = await table(); fresh(); const r = obj(code); const m = r.mcp; const p = r.game.s.turn.player; const q = (p + 1) % 4;
+    await hook(code, t[q], 'q'); answer = () => 503; await strike(code, t, ['guard']); await until(() => m.hookq.length === 1, 'queued'); await dm(code, t[p], 'lost', q); await until(() => m.hooks.get(q).pend, 'waiting');
+    await call('unregister_webhook', { room: code }, t[q]); assert.equal(m.hookq.length, 0); assert.equal(m.hooks.has(q), false); assert.equal(store(code).m.has(`mcp:hook:${q}`), false); assert.equal(store(code).m.get('mcp:hookq').length, 0);
+    fresh(); await sleep(2300); assert.equal(hits.length, 0);
+    // over -> lobby -> next game: each phase accepts a webhook, and old messages do not come back
+    rig(code, (s, g) => { try { g.win([p], 'done'); } catch { /* GameOver */ } }); await quiet(); r.room.phase = 'over';
+    await hook(code, t[q], 'q'); await dm(code, t[p], 'after'); assert.equal((await got('q'))[0].body.event, 'chat_all'); await settled(m, q);
+    fresh(); await call('new_game', { room: code }, hostKey); await dm(code, t[p], 'lobby talk'); assert.deepEqual((await got('q'))[0].body.newChat.map((c) => c.text), ['lobby talk']); assert.equal(hits[0].body.myRole, null); await settled(m, q);
+    fresh(); await call('start_game', { room: code }, hostKey); await until(() => r.game, 'started'); await quiet(); fresh(); await dm(code, t[p], 'game two', q); assert.deepEqual((await got('q'))[0].body.newChat.map((c) => c.text), ['game two']); await settled(m, q);
+    rig(code, (s, g) => { try { g.win([p], 'done'); } catch { /* GameOver */ } }); await quiet(); r.room.phase = 'over'; await settled(m, q); fresh();
+    await call('new_game', { room: code }, hostKey); await sleep(2300); assert.equal(hits.length, 0, 'old lobby chat is not news');
+  });
+  await hookTest('webhooks: waiting chat survives a restart, and older saved webhooks still work', async () => {
+    const { code, t } = await table(); fresh(); const p = obj(code).game.s.turn.player; const [q, r] = [(p + 1) % 4, (p + 2) % 4];
+    await hook(code, t[q], 'q', { events: ['chat_dm'] }); await dm(code, t[p], 'held', q); await until(() => store(code).m.get(`mcp:hook:${q}`).pend, 'saved');
+    await store(code).put(`mcp:hook:${r}`, { url: 'https://hook.test/r', secret: KEY, events: ['prompt', 'chat', 'game_over'], failures: 0, disabled: false });
+    const again = await env.ROOM.restart(code); assert.deepEqual(again.mcp.hooks.get(r).events, ['prompt', 'turn', 'chat_dm', 'chat_all', 'game_over']);
+    assert.deepEqual((await got('q'))[0].body.newChat.map((c) => c.text), ['held']);
+    await dm(code, t[p], 'old style', r); const [h] = await got('r'); assert.deepEqual(Object.keys(h.body), ['room', 'seq', 'event', 'promptType', 'fromSeat']); assert.equal(h.headers['x-crown-signature'], hmac(KEY, h.text));
+    assert.equal(checkWebhook({ url: 'https://hook.test/', secret: KEY }).hook.includeState, true);
   });
   globalThis.fetch = realFetch;
+  server.closeAllConnections(); server.close();
 
+  await playing; // the full games run alongside the tests above
   await test('presence: MCP activity keeps a room open, silence closes it', async () => {
     env.EMPTY_ROOM_GRACE_SEC = '0.4';
     const { code, t } = await table({ start: false });
