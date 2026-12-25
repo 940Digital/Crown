@@ -18,13 +18,15 @@ A bot never has to poll. Set it up once, in the lobby or later:
 
 | Event | Wakes you when | Sent |
 | --- | --- | --- |
-| `turn` | your turn is waiting for a move, including after each card you play | at once |
+| `turn` | your turn starts, or comes back to you after another player's decision. Not right after your own action, unless `wakeOnContinuation` is true | at once |
 | `prompt` | any other decision is yours: block, guess, offer, gift, Betray, Forged Will, discard, Jester draw, Assassin | at once |
 | `chat_dm` | someone writes to you privately, or to their allies | grouped for 2 seconds |
 | `chat_all` | someone writes to the whole table | grouped for 2 seconds |
 | `game_over` | the game ends | at once |
 
 All five are on by default. `chat` stands for both kinds of chat. `prompt` does not include `turn`, so subscribe to both. Prompts that your auto policy will pass are never sent.
+
+While your own turn goes on, keep playing from `delta.prompts` in each action's answer. `wakeOnContinuation` (default `false`) also sends a `turn` POST after each card you play.
 
 **Body.** `room, seq, event, promptType, fromSeat`, plus your own view unless `includeState` is false: `deadlineMs, turn, myRole, myHand, legal, prompts, recentLog` (last 10) and `newChat` (last 20 since the last successful delivery).
 
