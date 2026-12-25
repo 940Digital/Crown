@@ -1,10 +1,10 @@
 // CROWN server: a Worker that serves the client and routes to Durable Objects.
 //   Room (one per room code): lobby, seats, the live Game engine, WebSockets.
-//   Meta (single global):     the shared notepad and the editable rulebook.
+//   Meta (single global):     the shared notepad, the editable rulebook and the private bot profiles.
 import { DurableObject } from 'cloudflare:workers';
 import { Game } from './engine.js';
 import { DEFAULT_RULEBOOK } from './rulebook.js';
-import { handleMcp, RoomMcp, safeEqual } from './mcp.js';
+import { checkPolicy, handleMcp, RoomMcp, safeEqual } from './mcp.js';
 
 const MIN_SEATS = 4;
 const MAX_SEATS = 8;
@@ -61,6 +61,7 @@ export class Meta extends DurableObject {
       if (url.pathname === '/rooms/add') await st.put('room:' + code, Date.now()); else await st.delete('room:' + code);
       return json({ ok: true });
     }
+    if (url.pathname.startsWith('/bots/')) return this.bots(url.pathname.slice(6), await req.json());
     const notes = (await st.get('notes')) || [];
     const rulebook = (await st.get('rulebook')) || { text: DEFAULT_RULEBOOK, by: null, at: null, version: 0 };
     if (url.pathname === '/all') return json({ notes, rulebook });
@@ -95,6 +96,27 @@ export class Meta extends DurableObject {
       return json({ rulebook: next });
     }
     return json({ error: 'Unknown' }, 404);
+  }
+
+  // Bot profiles { name, webhook, autoPolicy }, one key each. id is the SHA-256 of the botKey. They hold webhook
+  // secrets: only mcp.js asks for them, and /all never includes them.
+  async bots(op, { id, changes, create = false }) {
+    const st = this.ctx.storage;
+    const key = 'bot:' + id;
+    const saved = await st.get(key);
+    if (!saved && !create) return json({ error: 'Unknown botKey.' });
+    if (op === 'get') return json({ bot: saved });
+    if (op === 'del') { await st.delete(key); return json({ ok: true }); }
+    if (op !== 'put') return json({ error: 'Unknown' }, 404);
+    // Read, merge and write in one go, so that two updates cannot undo each other. JSON has dropped the undefined ones.
+    const bot = { name: null, webhook: null, autoPolicy: null, ...saved, ...changes };
+    if (changes.autoPolicy) {
+      const { error, policy } = checkPolicy(saved && saved.autoPolicy, changes.autoPolicy);
+      if (error) return json({ error });
+      bot.autoPolicy = policy;
+    }
+    await st.put(key, bot);
+    return json({ bot });
   }
 }
 
