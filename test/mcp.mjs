@@ -80,7 +80,7 @@ async function call(name, args, token) {
 }
 async function table({ start = true, ...settings } = {}) {
   const { code, hostKey } = await call('create_room');
-  await call('configure_room', { room: code, responseSec: 60, ...settings }, hostKey);
+  await call('configure_room', { room: code, responseSec: 60, mode: 'classic', ...settings }, hostKey);
   const seats = [];
   for (let i = 0; i < (settings.seats || 4); i++) seats.push(await call('join_room', { room: code, name: `Bot ${i}` }));
   if (start) await call('start_game', { room: code }, hostKey);
@@ -112,7 +112,7 @@ async function resolveOptions(o) {
     case 'discard': return ['discard', { cards: o.cards.slice(0, o.count).map((c) => c.id), toDeck: pick(o.toDeck) }];
     case 'jesterDraw': return ['jester_draw', { source: pick(o.source) }];
     case 'assassin': return ['assassin', { target: pick(o.target) }];
-    case 'betray': { const c = pick(o.card); return ['betray', { card: c && c.id }]; }
+    case 'tax': return ['pay_tax', { card: pick(o.card).id }];
     case 'turn': {
       const a = o.actions; const moves = [];
       if (a.claim_crown) return ['claim_crown', {}];
@@ -153,7 +153,7 @@ async function playBot(room, token, stats, auto) {
   for (let n = 0; n < 5000; n++) {
     if (st.phase === 'over') return st;
     const pr = st.prompts && st.prompts[0];
-    if (pr && !(auto && ['block', 'betray'].includes(pr.type) && !pr.options.length)) {
+    if (pr && !(auto && pr.type === 'block' && !pr.options.length)) {
       // An empty answer is always refused, and the refusal lists what is legal.
       const no = await raw('respond_prompt', { room, id: pr.id, resp: { type: '?' } }, token);
       assert.equal(no.data.ok, false);
@@ -185,10 +185,10 @@ await test('initialize, ping, notifications and tools/list', async () => {
   const note = await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
   assert.equal(note.status, 202); assert.equal(await note.text(), '');
   const names = (await rpc('tools/list')).body.result.tools.map((t) => t.name);
-  for (const n of ['create_room', 'join_room', 'reconnect', 'leave_room', 'configure_room', 'start_game', 'new_game', 'get_state', 'get_log', 'get_chat', 'get_rules', 'wait_for_event', 'respond_prompt',
-    'play_card', 'end_turn', 'block', 'guess_role', 'forged_will', 'betray', 'discard', 'offer', 'gift_offer', 'jester_draw', 'assassin', 'use_role_ability', 'reveal', 'give', 'plague', 'claim_crown', 'ally_give',
+  for (const n of ['create_room', 'join_room', 'reconnect', 'leave_room', 'configure_room', 'start_game', 'pause_game', 'resume_game', 'new_game', 'get_state', 'get_log', 'get_chat', 'get_rules', 'wait_for_event', 'respond_prompt',
+    'play_card', 'end_turn', 'block', 'guess_role', 'forged_will', 'pay_tax', 'discard', 'offer', 'gift_offer', 'jester_draw', 'assassin', 'use_role_ability', 'reveal', 'give', 'plague', 'claim_crown', 'ally_give',
     'send_chat', 'set_auto_policy', 'register_webhook', 'test_webhook', 'unregister_webhook', 'register_bot', 'update_bot', 'delete_bot', 'test_bot_webhook']) assert.ok(names.includes(n), n);
-  assert.equal(JSON.stringify(TOOLS).toLowerCase().includes('intercept'), false);
+  assert.doesNotMatch(JSON.stringify(TOOLS), /intercept|betray/i);
 });
 await test('HTTP and JSON-RPC errors', async () => {
   for (const method of ['GET', 'DELETE']) assert.equal((await http('/api/mcp', { method })).status, 405);
@@ -438,11 +438,9 @@ if (!LIVE) {
     assert.equal(autoResponse(g, { type: 'block', player: q, options: ['c1'] }, all), null);
     assert.equal(autoResponse(g, { type: 'block', player: q, options: [] }, { ...all, autoPassNoDefense: false }), null);
     assert.equal(autoResponse(g, { type: 'block', player: q, options: [] }, undefined), null);
-    assert.deepEqual(autoResponse(g, { type: 'betray', player: q, options: [] }, all), { card: null });
-    assert.equal(autoResponse(g, { type: 'betray', player: q, options: ['c1'] }, all), null);
     give(s, q, 'forgedWill'); assert.equal(autoResponse(g, { type: 'forgedWill', player: q }, all), null);
     give(s, q, 'strike'); assert.deepEqual(autoResponse(g, { type: 'forgedWill', player: q }, all), { use: false });
-    for (const type of ['guess', 'offer', 'giftOffer', 'discard', 'jesterDraw', 'assassin']) assert.equal(autoResponse(g, { type, player: q, options: [] }, all), null);
+    for (const type of ['guess', 'offer', 'giftOffer', 'discard', 'jesterDraw', 'assassin', 'tax']) assert.equal(autoResponse(g, { type, player: q, options: [] }, all), null);
     const turn = { type: 'turn', player: p };
     give(s, p, 'guard', 'dodge'); assert.deepEqual(autoResponse(g, turn, all), { type: 'endTurn' }); assert.equal(autoResponse(g, turn, DEFAULT_POLICY), null);
     give(s, p); assert.deepEqual(autoResponse(g, turn, all), { type: 'endTurn' });
@@ -467,7 +465,7 @@ if (!LIVE) {
         const base = { type: 'play', card: c.card, ...(c.blade ? { blade: c.blade[0], bladeIndex: 2 } : {}) };
         if (c.targets) ok({ ...base, targets: [0, 1, 2].map((x) => c.targets.from[x % c.targets.from.length]) });
         else if (c.a) ok({ ...base, a: c.a[0], b: c.b[1] });
-        else if (Array.isArray(c.mode)) c.mode.forEach((mode) => ok({ ...base, mode }));
+        else if (Array.isArray(c.mode)) for (const mode of c.mode) (c.target || [undefined]).forEach((target) => ok({ ...base, mode, target }));
         else if (c.mode) for (const [mode, m] of Object.entries(c.mode)) m.target.forEach((target) => ok({ ...base, mode, target, give: m.give && m.give.from.slice(0, m.give.pick) }));
         else if (c.target) c.target.forEach((target) => ok({ ...base, target, name: 'strike' }));
         else ok(base);
@@ -533,6 +531,52 @@ if (!LIVE) {
     await call('ally_give', { room: code, cards: [card] }, t[ally]);
     assert.equal(obj(code).mcp.auto.length, 0);
     await sleep(1200); assert.equal(g.s.turn.player, p);
+  });
+  await test('new rooms start in Black Market', async () => {
+    const { code, hostKey } = await call('create_room');
+    const { token } = await call('join_room', { room: code, name: 'A' });
+    assert.equal((await call('get_state', { room: code }, token)).settings.mode, 'market');
+    for (const name of ['B', 'C', 'D']) await call('join_room', { room: code, name });
+    await call('start_game', { room: code }, hostKey);
+    assert.equal((await call('get_state', { room: code }, token)).mode, 'market');
+  });
+  await test('pause: only the host; moves, timers and auto-passes stop; resuming wakes the player with the time they had', async () => {
+    const { code, hostKey, t } = await table(); const r = obj(code);
+    for (const tok of t) await call('set_auto_policy', { room: code, delayMinSec: 1, delayMaxSec: 1 }, tok);
+    assert.equal((await raw('pause_game', { room: code }, t[0])).status, 401);
+    const { p, q, pr } = await strike(code, t, ['guard']); await call('get_state', { room: code }, t[q]);
+    await call('pause_game', { room: code }, hostKey);
+    assert.match((await raw('pause_game', { room: code }, hostKey)).data.error, /already paused/);
+    const left = pr.deadline - r.game.pausedAt;
+    const st = await call('get_state', { room: code }, t[q]); assert.equal(st.paused, true); assert.equal(st.deadlineMs, left);
+    assert.match((await raw('block', { room: code, card: null }, t[q])).data.error, /paused/);
+    await call('send_chat', { room: code, text: 'brb' }, t[p]);
+    const waiting = call('wait_for_event', { room: code, since_seq: r.game.s.seq, timeout_sec: 10 }, t[q]);
+    await sleep(200); assert.ok(r.mcp.waits.has(q), 'not woken during the pause');
+    assert.equal((await call('get_state', { room: code }, t[q])).deadlineMs, left);
+    await call('resume_game', { room: code }, hostKey);
+    const w = await waiting; assert.equal(w.event, 'prompt'); assert.equal(w.prompts[0].id, pr.id);
+    assert.ok(Math.abs(pr.deadline - Date.now() - left) < 100); assert.equal((await call('get_state', { room: code }, t[q])).paused, false);
+    assert.match((await raw('resume_game', { room: code }, hostKey)).data.error, /not paused/);
+    // someone the server passes for
+    const b = await table(); const m = obj(b.code).mcp; for (const tok of b.t) await call('set_auto_policy', { room: b.code, delayMinSec: 1, delayMaxSec: 1 }, tok);
+    const s = await strike(b.code, b.t, ['foresight']); assert.equal(m.auto.length, 1);
+    await call('pause_game', { room: b.code }, b.hostKey); await until(() => !m.auto.length, 'auto-pass called off');
+    await sleep(1300); assert.ok(m.game.s.prompts.includes(s.pr), 'not passed during the pause');
+    await call('resume_game', { room: b.code }, b.hostKey); await until(() => !m.game.s.prompts.includes(s.pr), 'passed after it');
+  });
+  await test('pause: over the WebSocket only for the host; survives a restart and an empty room', async () => {
+    const { code, hostKey } = await table(); let r = obj(code); const got = [];
+    const ws = { send: (x) => got.push(JSON.parse(x)) }; const conn = { seat: 1, lastLog: 0, lastChat: 0 }; r.conns.set(ws, conn);
+    await r.onMessage(ws, JSON.stringify({ t: 'pause', on: true })); assert.match(got.at(-1).msg, /Only the host/); assert.equal(r.game.pausedAt, null);
+    conn.hostKey = hostKey; await r.onMessage(ws, JSON.stringify({ t: 'pause', on: true })); const { pausedAt } = r.game; assert.ok(pausedAt);
+    r.flush(); assert.equal(got.findLast((m) => m.t === 'state').room.pausedAt, pausedAt);
+    r.conns.clear(); r.mcp.seen.clear(); await r.markEmpty(); assert.ok(r.cleanupAt - Date.now() > 11 * 3600e3);
+    await r.cleanup(Date.now() + 3600e3); assert.ok(r.room, 'still there after an hour');
+    r = await env.ROOM.restart(code); await until(() => r.game.s.prompts.length, 'asked again');
+    assert.equal(r.game.pausedAt, pausedAt); assert.equal(r.game.s.prompts[0].deadline, pausedAt + 300000);
+    await sleep(20); await call('resume_game', { room: code }, hostKey); assert.equal(r.room.pausedAt, null);
+    assert.ok(r.game.s.prompts[0].deadline > pausedAt + 300000); assert.ok(r.cleanupAt - Date.now() <= r.graceMs);
   });
   await test('keep-alive runs only for a game in progress with MCP players and no WebSocket', async () => {
     const { code, hostKey, t } = await table({ start: false }); const r = obj(code); const s = store(code);
@@ -686,13 +730,6 @@ if (!LIVE) {
     // forgedWill: only the player holding it is woken
     const b = await table(); fresh(); await dieWith(b, true); const holder = (b.p + 2) % 4; const without = (b.p + 3) % 4;
     const [w] = await got(`b${holder}`); assert.equal(w.body.promptType, 'forgedWill'); await quiet(); assert.equal(on(`b${without}`).length, 0); assert.ok(obj(b.code).mcp.auto.some((e) => e.seat === without));
-    // betray
-    const c = await table({ mode: 'market' }); fresh(); const cp = obj(c.code).game.s.turn.player; const cq = (cp + 1) % 4; let card;
-    rig(c.code, (s) => { [card] = give(s, cp, 'guard', 'strike'); give(s, cq, 'poisonBlade'); });
-    await call('set_auto_policy', { room: c.code, delayMinSec: 1, delayMaxSec: 1.2 }, c.t[cq]); await hook(c.code, c.t[cq], 'cq');
-    await call('give', { room: c.code, to: cq, cards: [card] }, c.t[cp]); await got('cq'); await call('gift_offer', { room: c.code, accept: true }, c.t[cq]);
-    assert.equal(obj(c.code).game.s.prompts[0].type, 'betray'); await until(() => obj(c.code).game.s.prompts[0].type !== 'betray', 'betray passed');
-    assert.deepEqual(on('cq').map((x) => x.body.promptType), ['giftOffer']);
     // turn
     const d = await table(); fresh(); const dp = obj(d.code).game.s.turn.player; const dq = (dp + 1) % 4;
     await hook(d.code, d.t[dq], 'dq'); await call('set_auto_policy', { room: d.code, autoEndTurnOnlyDefense: true, delayMinSec: 1, delayMaxSec: 1.2 }, d.t[dq]);
@@ -725,9 +762,9 @@ if (!LIVE) {
     await x.do(x.q, 'block', { card: null }); await x.wakes(x.p, 'guess');
     x = await setup('classic', (s, { p }) => give(s, p, 'pact', 'strike'));
     await x.do(x.p, 'play_card', { card: x.ids[0], mode: 'offer', target: x.q }); await x.wakes(x.q, 'offer');
-    x = await setup('market', (s, { p, q }) => { const h = give(s, p, 'guard', 'strike'); give(s, q, 'betray', 'poisonBlade'); return h; });
-    await x.do(x.p, 'give', { to: x.q, cards: [x.ids[0]] }); await x.wakes(x.q, 'giftOffer');
-    await x.do(x.q, 'gift_offer', { accept: true }); const y = await x.wakes(x.q, 'betray'); assert.equal(y.prompts[0].options.length, 1); assert.equal(y.prompts[0].blades.length, 1);
+    x = await setup('market', (s, { p, q }) => { const h = give(s, p, 'tax', 'strike'); give(s, q, 'guard', 'poisonBlade'); return h; });
+    await x.do(x.p, 'give', { to: x.q, cards: [x.ids[1]] }); await x.wakes(x.q, 'giftOffer'); await x.do(x.q, 'gift_offer', { accept: false });
+    await x.do(x.p, 'play_card', { card: x.ids[0] }); const y = await x.wakes(x.q, 'tax'); assert.equal(y.prompts[0].options.length, 2); assert.equal(y.fromSeat, x.p);
     x = await setup('classic', (s, { p, q }) => { const h = give(s, p, 'strike', 'poisonBlade'); give(s, q, 'guard', 'foresight'); give(s, (p + 2) % 4, 'forgedWill'); s.players[q].role = 'Queen'; return h; });
     await x.do(x.p, 'play_card', { card: x.ids[0], blade: x.ids[1], target: x.q }); await x.do(x.q, 'block', { card: null }); await x.wakes((x.p + 2) % 4, 'forgedWill');
     x = await setup('classic', (s, { p }) => { give(s, p, 'strike'); while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => s.cards[id] !== 'strike'), 1)[0]); s.players[p].role = 'Queen'; });
@@ -739,7 +776,7 @@ if (!LIVE) {
     x = await setup('classic', (s, { p, q }) => { give(s, p, 'strike'); give(s, q, 'strike'); Object.assign(s.players[p], { role: 'Assassin', revealed: true }); });
     await x.do(x.p, 'end_turn'); await x.wakes(x.p, 'assassin');
     await x.do(x.p, 'assassin', { target: null }); await x.wakes(x.q, 'turn', 'turn');
-    assert.deepEqual([...new Set(seen)].sort(), ['assassin', 'betray', 'block', 'discard', 'forgedWill', 'giftOffer', 'guess', 'jesterDraw', 'offer', 'turn']);
+    assert.deepEqual([...new Set(seen)].sort(), ['assassin', 'block', 'discard', 'forgedWill', 'giftOffer', 'guess', 'jesterDraw', 'offer', 'tax', 'turn']);
   });
   // p holds two cards that resolve at once, and Strikes to follow; q can block. Everyone has a webhook.
   const midTurn = async (more = {}) => {
@@ -933,7 +970,7 @@ if (!LIVE) {
   });
   await hookTest('join_room with a botKey: saved webhook, policy and name apply, and the bot is woken for turn, prompt and chat', async () => {
     const { code, hostKey } = await lobbyRoom(); fresh();
-    const { botKey } = await call('register_bot', { name: 'Blitz', webhook: BOT_HOOK, autoPolicy: { autoPassNoBetray: false } });
+    const { botKey } = await call('register_bot', { name: 'Blitz', webhook: BOT_HOOK, autoPolicy: { autoPassNoForgedWill: false } });
     const nameless = (await call('register_bot', { webhook: BOT_HOOK })).botKey;
     // refused without seating anyone
     assert.deepEqual(await refuse('join_room', { room: code, name: 'A', botKey: NOBODY }, /./), { ok: false, error: 'Unknown botKey.' });
@@ -944,7 +981,7 @@ if (!LIVE) {
 
     const j = safe(await call('join_room', { room: code, botKey }), botKey);
     assert.deepEqual(Object.keys(j).sort(), ['autoPolicy', 'seat', 'token', 'webhook']); assert.equal(obj(code).room.seats[0].name, 'Blitz');
-    assert.deepEqual(j.autoPolicy, { ...DEFAULT_POLICY, autoPassNoBetray: false }); assert.deepEqual(j.webhook.openPrompts, []); assert.deepEqual(health(j.webhook), HEALTHY);
+    assert.deepEqual(j.autoPolicy, { ...DEFAULT_POLICY, autoPassNoForgedWill: false }); assert.deepEqual(j.webhook.openPrompts, []); assert.deepEqual(health(j.webhook), HEALTHY);
     const named = await call('join_room', { room: code, name: 'Other', botKey: nameless }); assert.equal(named.autoPolicy, undefined); assert.equal(obj(code).room.seats[1].name, 'Other');
     await call('unregister_webhook', { room: code }, named.token);
     const t = [j.token, named.token]; for (const name of ['C', 'D']) t.push((await call('join_room', { room: code, name })).token);
@@ -975,7 +1012,7 @@ if (!LIVE) {
     const r2 = await call('reconnect', { room: code, botKey, webhook: own, autoPolicy: { delayMaxSec: 9 } }, j.token); assert.deepEqual([r2.autoPolicy.delayMinSec, r2.autoPolicy.delayMaxSec, r2.webhook.events.join()], [5, 9, 'chat_all']);
     assert.deepEqual(savedAs(botKey), was, 'the profile is untouched');
     // a decision already waiting is listed
-    const x = await table(); const p = obj(x.code).game.s.turn.player; const o = await call('reconnect', { room: x.code, botKey }, x.t[p]); assert.deepEqual(o.webhook.openPrompts.map((q) => q.type), ['turn']);
+    const x = await table(); const p = obj(x.code).game.s.turn.player; rig(x.code, (s) => give(s, p, 'strike')); const o = await call('reconnect', { room: x.code, botKey }, x.t[p]); assert.deepEqual(o.webhook.openPrompts.map((q) => q.type), ['turn']);
   });
   await hookTest('botKey: a webhook that fails in one room stays healthy in the profile and in other rooms', async () => {
     fresh(); const { botKey } = await call('register_bot', { name: 'Blitz', webhook: BOT_HOOK }); const was = structuredClone(savedAs(botKey));

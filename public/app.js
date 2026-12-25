@@ -1,4 +1,4 @@
-import { ROLES, CARDS, CARD_KEYS, MODES, inMode, cardText, roleInfo } from './cards.js';
+import { ROLES, CARDS, CARD_KEYS, MODES, DEFAULT_MODE, inMode, cardText, roleInfo } from './cards.js';
 
 // ---------------------------------------------------------------- utils
 const $ = (s, el = document) => el.querySelector(s);
@@ -45,7 +45,8 @@ const nameOf = (i) => (ui.view ? ui.view.players[i]?.name : ui.room?.seats[i]?.n
 const GAME_SERVER = 'crown-game.boss-fleet-cloudflare.workers.dev';
 const socketHost = () => (['localhost', '127.0.0.1'].includes(location.hostname) || location.hostname.endsWith('.workers.dev') ? location.host : GAME_SERVER);
 const tokenKey = (code) => `crown:token:${code}`;
-const gameMode = () => (ui.view && ui.view.mode) || (ui.room && ui.room.settings && ui.room.settings.mode) || 'classic';
+const gameMode = () => (ui.view && ui.view.mode) || (ui.room && ui.room.settings && ui.room.settings.mode) || DEFAULT_MODE;
+const pausedAt = () => (ui.room && ui.room.pausedAt) ?? null;
 const isMarket = () => gameMode() === 'market';
 const hostKeyKey = (code) => `crown:host:${code}`;
 const myHostKey = () => { try { return localStorage.getItem(hostKeyKey(ui.code)); } catch { return null; } };
@@ -54,7 +55,7 @@ const myHostKey = () => { try { return localStorage.getItem(hostKeyKey(ui.code))
 function fmt(text) {
   return esc(text)
     .replace(/\[\[p:(\d+)\]\]/g, (_, i) => `<span class="tok-p" style="--pc:${pc(+i)}">${esc(nameOf(+i))}</span>`)
-    .replace(/\[\[c:(\w+)\]\]/g, (_, k) => `<span class="tok-c t-${cardType(k)}" title="${esc(cardText(k, gameMode()))}">${esc(cardName(k))}</span>`)
+    .replace(/\[\[c:(\w+)\]\]/g, (_, k) => `<span class="tok-c t-${cardType(k)}" title="${esc(cardText(k))}">${esc(cardName(k))}</span>`)
     .replace(/\[\[r:(\w+)\]\]/g, (_, r) => `<span class="tok-r" title="${esc(roleInfo(r, gameMode())?.text || '')}">${esc(r)}</span>`);
 }
 
@@ -71,11 +72,11 @@ function cardHTML(key, { id, sel, dim, mark, hint, big, button = true, extra = '
   const def = CARDS[key];
   const type = def.type;
   const tag = button ? 'button' : 'div';
-  return `<${tag} class="card t-${type}${big ? ' big' : ''}${sel ? ' sel' : ''}${dim ? ' dim' : ''}${mark ? ' mark' : ''}" ${id ? `data-card="${id}"` : ''} ${button ? 'type="button"' : ''} aria-label="${esc(def.name)} (${TYPE_LABEL[type]} card): ${esc(cardText(key, gameMode()))}" ${extra}>
+  return `<${tag} class="card t-${type}${big ? ' big' : ''}${sel ? ' sel' : ''}${dim ? ' dim' : ''}${mark ? ' mark' : ''}" ${id ? `data-card="${id}"` : ''} ${button ? 'type="button"' : ''} aria-label="${esc(def.name)} (${TYPE_LABEL[type]} card): ${esc(cardText(key))}" ${extra}>
     <div class="band">${TYPE_LABEL[type].toUpperCase()}</div>
     <div class="nm">${esc(def.name).replace('Counterattack', 'Counter&shy;attack')}</div>
     <div class="sig">${glyph(type)}</div>
-    <div class="tx">${esc(cardText(key, gameMode()))}</div>
+    <div class="tx">${esc(cardText(key))}</div>
     <div class="hint">${esc(hint || '')}</div>
   </${tag}>`;
 }
@@ -234,7 +235,7 @@ function renderHome() {
     <div class="rules-teaser">
       <div class="teaser"><h3>EVERY ATTACK IS A GUESS</h3><p>Name a player's secret role. Guess right and they fall.</p></div>
       <div class="teaser"><h3>KILL THE KING</h3><p>Take the Crown from the King's killer, then play it once the role deck is empty.</p></div>
-      <div class="teaser"><h3>TRUST NO ALLY</h3><p>Alliances feed you cards until someone plays Betray.</p></div>
+      <div class="teaser"><h3>BEWARE OF GIFTS</h3><p>Anyone can offer you cards, but you only see them once you accept.</p></div>
     </div>
   </main>`;
   $('#create').onclick = async () => {
@@ -264,6 +265,7 @@ function renderTop() {
     <button class="btn sm ghost" id="copylink" type="button" aria-label="Copy invite link"><span class="wide">Copy invite link</span>${icon('link')}</button>
     <span class="spacer"></span>
     ${rejoin}
+    ${ui.isHost && ui.room && ui.room.phase === 'playing' && ui.view && !ui.view.over ? `<button class="btn sm ${pausedAt() ? 'primary' : ''}" id="btn-pause" type="button">${pausedAt() ? 'Resume' : 'Pause'}</button>` : ''}
     ${seatName ? `<span class="conn who"><span class="wide">Playing as </span><b style="color:${pc(ui.seat)}">${esc(seatName)}</b></span>` : `<span class="conn">${ui.room && ui.room.phase !== 'lobby' ? 'Spectating' : ''}</span>`}
     <span class="conn"><span class="dot ${ui.connected ? 'on' : ''}"></span><span class="${ui.connected ? 'wide' : ''}">${ui.connected ? 'Connected' : 'Reconnecting'}</span></span>
     <button class="btn sm" id="btn-rules" type="button"><span class="wide">Rulebook</span><span class="narrow">Rules</span></button>
@@ -271,6 +273,8 @@ function renderTop() {
   $('#copylink').onclick = () => { navigator.clipboard?.writeText(`${location.origin}/r/${ui.code}`); toast('Invite link copied.', 'info'); };
   $('#btn-rules').onclick = () => openModal('rules');
   $('#btn-notes').onclick = () => openModal('notes');
+  const pb = $('#btn-pause');
+  if (pb) pb.onclick = () => send({ t: 'pause', on: !pausedAt() });
   const rj = $('#rejoin');
   if (rj) rj.onclick = () => { ui.token = stored; history.replaceState(null, '', `${location.pathname}#seat=${stored}`); send({ t: 'hello', token: stored, hostKey: myHostKey() }); };
 }
@@ -282,11 +286,16 @@ function render(newLog = [], newChat = []) {
   if (ui.room.phase === 'lobby') { renderLobby(); return; }
   const fresh = !ui.shellBuilt;
   if (fresh) buildGameShell(); // the shell already draws the whole log and chat
+  renderPause();
   renderTable();
   renderMine();
   renderPanel();
   if (!fresh) { appendLog(newLog); appendChat(newChat); }
   renderTabs();
+}
+
+function renderPause() {
+  $('#pausebox').innerHTML = pausedAt() ? `<div class="paused" role="status"><b>GAME PAUSED</b><span>All timers are stopped. ${ui.isHost ? 'Press Resume when everyone is back.' : 'The host will resume the game.'}</span></div>` : '';
 }
 
 // ---------------------------------------------------------------- lobby
@@ -320,8 +329,8 @@ function renderLobby() {
       ${host ? `
         <div class="divider" style="margin:16px 0"></div>
         <h2>HOST SETTINGS</h2>
-        <div class="row"><span class="lbl">Game mode</span>${Object.entries(MODES).map(([k, m]) => `<button type="button" class="btn sm ${(r.settings.mode || 'classic') === k ? 'sel' : ''}" data-mode="${k}">${esc(m.name)}</button>`).join('')}</div>
-        <p class="help" style="margin:4px 0 10px">${esc(MODES[r.settings.mode || 'classic'].text)}</p>
+        <div class="row"><span class="lbl">Game mode</span>${Object.entries(MODES).map(([k, m]) => `<button type="button" class="btn sm ${(r.settings.mode || DEFAULT_MODE) === k ? 'sel' : ''}" data-mode="${k}">${esc(m.name)}</button>`).join('')}</div>
+        <p class="help" style="margin:4px 0 10px">${esc(MODES[r.settings.mode || DEFAULT_MODE].text)}</p>
         <div class="row"><span class="lbl">Seats</span>${[4, 5, 6, 7, 8].map((n) => `<button type="button" class="btn sm ${N === n ? 'sel' : ''}" data-seats="${n}" ${n < r.seats.length ? 'disabled' : ''} aria-label="${n} seats">${n}</button>`).join('')}</div>
         <p class="help" style="margin:4px 0 10px">${N} players.${esc(roleNote)}</p>
         <div class="settings">
@@ -329,7 +338,7 @@ function renderLobby() {
           <label>Turn timer (seconds)<input class="input" id="set-turn" type="number" min="30" max="1800" value="${r.settings.turnSec}"></label>
         </div>
         <div class="row"><button class="btn sm" id="saveset" type="button">Save settings</button>
-        <button class="btn primary" id="start" type="button" ${r.seats.length === N ? '' : 'disabled'}>Start the game (${r.seats.length}/${N})</button></div>` : `<p class="help">Game mode: <b>${esc(MODES[r.settings.mode || 'classic'].name)}</b>. ${esc(MODES[r.settings.mode || 'classic'].text)}</p><p class="help"><b>${N} seats.</b>${esc(roleNote)}</p><p class="help">Response window ${r.settings.responseSec}s, turn timer ${r.settings.turnSec}s. ${r.seats.length === N ? 'Waiting for the host to start.' : `Waiting for ${N - r.seats.length} more player${N - r.seats.length === 1 ? '' : 's'}.`}</p>`}
+        <button class="btn primary" id="start" type="button" ${r.seats.length === N ? '' : 'disabled'}>Start the game (${r.seats.length}/${N})</button></div>` : `<p class="help">Game mode: <b>${esc(MODES[r.settings.mode || DEFAULT_MODE].name)}</b>. ${esc(MODES[r.settings.mode || DEFAULT_MODE].text)}</p><p class="help"><b>${N} seats.</b>${esc(roleNote)}</p><p class="help">Response window ${r.settings.responseSec}s, turn timer ${r.settings.turnSec}s. ${r.seats.length === N ? 'Waiting for the host to start.' : `Waiting for ${N - r.seats.length} more player${N - r.seats.length === 1 ? '' : 's'}.`}</p>`}
     </section>
     <section class="box" style="display:grid;gap:14px;align-content:start">
       <div>
@@ -366,6 +375,7 @@ function renderLobby() {
 function buildGameShell() {
   ui.shellBuilt = true;
   $('#main').innerHTML = `
+  <div id="pausebox"></div>
   <div class="game">
     <div class="table-wrap">
       <div id="overbox"></div>
@@ -580,7 +590,7 @@ function appendChat(entries) {
 }
 
 // ---------------------------------------------------------------- table
-const WAIT_LABEL = { giftOffer: 'is deciding whether to accept a gift', betray: 'Betray window', turn: 'is taking their turn', block: 'is deciding whether to block', guess: 'is naming a role', offer: 'is considering an alliance', forgedWill: 'Forged Will window', discard: 'is discarding down to their limit', jesterDraw: 'is choosing where to draw from', assassin: 'is choosing an Assassin target' };
+const WAIT_LABEL = { giftOffer: 'is deciding whether to accept a gift', tax: 'is choosing a card to give (Tax)', turn: 'is taking their turn', block: 'is deciding whether to block', guess: 'is naming a role', offer: 'is considering an alliance', forgedWill: 'Forged Will window', discard: 'is discarding down to their limit', jesterDraw: 'is choosing where to draw from', assassin: 'is choosing an Assassin target' };
 
 function seatHTML(i, pos) {
   const v = ui.view;
@@ -743,7 +753,7 @@ function tickTimers() {
   document.querySelectorAll('[data-deadline]').forEach((el) => {
     const d = +el.dataset.deadline;
     if (!d) { el.textContent = ''; return; }
-    const left = d - now();
+    const left = d - (pausedAt() ?? now()); // the clock stands still during a pause
     el.textContent = fmtTime(left);
     el.classList.toggle('low', left < 20000);
   });
@@ -786,6 +796,11 @@ function drawPanel() {
   const v = ui.view;
   const p = me();
   if (!p || v.over) { el.innerHTML = ''; return; }
+  if (pausedAt()) {
+    ui.lastPanelKey = null;
+    el.innerHTML = `<div class="panel"><h3>The game is paused</h3><p class="sub">${v.prompts.length ? 'Your decision is waiting for you, with the time you had left.' : 'You can still chat and read the log.'}</p></div>`;
+    return;
+  }
   const pr = myOtherPrompt();
   const errHtml = ui.err ? `<div class="err">${esc(ui.err)}</div>` : '';
   const tpr = myTurnPrompt();
@@ -820,7 +835,7 @@ function promptPanel(pr, errHtml) {
   const from = pr.from != null ? `<b style="color:${pc(pr.from)}">${esc(nameOf(pr.from))}</b>` : '';
   switch (pr.type) {
     case 'block': {
-      const opts = pr.options.map((id) => { const k = v.hand.find((c) => c.id === id)?.key; return `<button type="button" class="btn" data-block="${id}">Block with ${esc(cardName(k))}<small style="font-weight:500;color:var(--muted)">&nbsp;${esc(cardText(k, gameMode()))}</small></button>`; }).join('');
+      const opts = pr.options.map((id) => { const k = v.hand.find((c) => c.id === id)?.key; return `<button type="button" class="btn" data-block="${id}">Block with ${esc(cardName(k))}<small style="font-weight:500;color:var(--muted)">&nbsp;${esc(cardText(k))}</small></button>`; }).join('');
       return `<div class="panel"><h3>${from} aims ${fmt(pr.what)} at you ${timerHTML(pr.deadline)}</h3>
         <p class="lead">Block it before it takes effect?</p>
         ${pr.stagger ? '<div class="warn">You hold Stagger: blocking will reveal your role.</div>' : ''}
@@ -844,7 +859,7 @@ function promptPanel(pr, errHtml) {
     }
     case 'offer':
       return `<div class="panel"><h3>${from} offers you ${pr.trust ? 'a Trust Alliance' : 'an alliance'} ${timerHTML(pr.deadline)}</h3>
-        <p class="lead">Allies draw an extra card for each alliance and cannot harm each other (Betray aside).${pr.trust ? ' Accepting shows each of you the other\'s role.' : ''}</p>
+        <p class="lead">Allies draw an extra card for each alliance and cannot harm each other.${pr.trust ? ' Accepting shows each of you the other\'s role.' : ''}</p>
         ${errHtml}<div class="row"><button type="button" class="btn primary" data-offer="1">Accept</button><button type="button" class="btn" data-offer="0">Decline</button></div></div>`;
     case 'forgedWill': {
       const hasFW = v.hand.some((c) => c.key === 'forgedWill');
@@ -856,16 +871,15 @@ function promptPanel(pr, errHtml) {
     case 'giftOffer':
       return `<div class="panel"><h3>${from} offers you a gift ${timerHTML(pr.deadline)}</h3>
         <p class="lead">${pr.count} face-down card${pr.count === 1 ? '' : 's'}. You only see what ${pr.count === 1 ? 'it is' : 'they are'} if you accept.</p>
-        <p class="sub">Accepting can push you over your hand limit (you would discard down right away, unless you are the revealed Diplomat), and you may Betray the giver. Rejecting sends the cards back.</p>
+        <p class="sub">Accepting can push you over your hand limit (you would discard down right away, unless you are the revealed Diplomat). Rejecting sends the cards back.</p>
         ${errHtml}<div class="row"><button type="button" class="btn primary" data-gift="1">Accept the gift</button><button type="button" class="btn" data-gift="0">Reject it</button></div></div>`;
-    case 'betray': {
-      const can = pr.options.length > 0;
-      const blade = can && pr.blades.length ? `<button type="button" class="btn danger" data-betray="${pr.options[0]}" data-blade="${pr.blades[0]}">Betray with Poison Blade (no guess)</button>` : '';
-      return `<div class="panel"><h3>You accepted a gift from ${from} ${timerHTML(pr.deadline)}</h3>
-        <p class="lead">Attack ${esc(nameOf(pr.from))} in return with Betray?</p>
-        ${pr.stagger && can ? '<div class="warn">You hold Stagger: attacking will reveal your role.</div>' : ''}
-        ${can ? '' : '<p class="sub">You have no Betray card. Everyone who receives a gift gets this pause, so it gives nothing away.</p>'}
-        ${errHtml}<div class="row">${can ? `<button type="button" class="btn danger" data-betray="${pr.options[0]}">Betray ${esc(nameOf(pr.from))}</button>` : ''}${blade}<button type="button" class="btn ${can ? '' : 'primary'}" data-betray="">Let it go</button></div></div>`;
+    case 'tax': {
+      const cards = v.hand.filter((c) => pr.options.includes(c.id));
+      const btns = cards.map((c) => `<button type="button" class="btn" data-tax="${c.id}">Give <span class="tok-c t-${cardType(c.key)}">${esc(cardName(c.key))}</span></button>`).join('');
+      return `<div class="panel"><h3>${from} plays ${fmt('[[c:tax]]')} ${timerHTML(pr.deadline)}</h3>
+        <p class="lead">You must give them one card. Which one?</p>
+        <p class="sub">Any card counts, harm cards and the Crown included. If time runs out, a random card is given.</p>
+        ${errHtml}<div class="row">${btns}</div></div>`;
     }
     case 'discard':
       return `<div class="panel"><h3>${pr.why === 'gift' ? 'The gift put you over your hand limit' : 'Discard down to your hand limit'} (${pr.limit}) ${timerHTML(pr.deadline)}</h3>
@@ -889,7 +903,7 @@ function wirePrompt(el, pr) {
   el.querySelectorAll('[data-offer]').forEach((b) => { b.onclick = () => answer({ accept: b.dataset.offer === '1' }); });
   el.querySelectorAll('[data-fw]').forEach((b) => { b.onclick = () => answer({ use: b.dataset.fw === '1' }); });
   el.querySelectorAll('[data-gift]').forEach((b) => { b.onclick = () => answer({ accept: b.dataset.gift === '1' }); });
-  el.querySelectorAll('[data-betray]').forEach((b) => { b.onclick = () => answer({ card: b.dataset.betray || null, blade: b.dataset.blade || null }); });
+  el.querySelectorAll('[data-tax]').forEach((b) => { b.onclick = () => answer({ card: b.dataset.tax }); });
   el.querySelectorAll('[data-src]').forEach((b) => { b.onclick = () => answer({ source: b.dataset.src }); });
   el.querySelectorAll('[data-assassin]').forEach((b) => { b.onclick = () => answer({ target: b.dataset.assassin === '' ? null : +b.dataset.assassin }); });
   el.querySelectorAll('[data-todeck]').forEach((b) => { b.onclick = () => { ui.toDeck = b.dataset.todeck === '1'; renderPanel(); }; });
@@ -972,13 +986,13 @@ function cardForm(c) {
   const hint = L.hints[c.id];
   const back = '<button type="button" class="btn" id="cancel">Back</button>';
   const playBtn = (label = `Play ${def.name}`, off = false) => `<button type="button" class="btn primary" id="doplay" ${off ? 'disabled' : ''}>${esc(label)}</button>`;
-  const intro = `<p class="lead"><b>${esc(def.name)}</b>: ${esc(cardText(key, gameMode()))}</p>`;
+  const intro = `<p class="lead"><b>${esc(def.name)}</b>: ${esc(cardText(key))}</p>`;
   if (key === 'crown') return `${intro}<div class="row">${L.canCrown ? '<button type="button" class="btn primary" id="crown">Play the Crown and win</button>' : `<span class="sub">${esc(hint || 'Hold it until the role deck is empty.')}</span>`}${back}</div>`;
   const blades = v.hand.filter((x) => x.key === 'poisonBlade' && x.id !== c.id);
   const bladeRow = (extra = '') => (blades.length ? `<div class="row"><span class="lbl">Poison Blade</span><button type="button" class="btn sm ${ui.form.blade ? '' : 'sel'}" data-set="blade" data-val="">No blade</button><button type="button" class="btn sm ${ui.form.blade ? 'sel' : ''}" data-set="blade" data-val="${blades[0].id}">Add Poison Blade (kills without a guess)</button>${extra}</div>` : '');
   const frenzyDiscard = L.frenzy.includes(c.id) && hint === 'No legal play right now.' ? '<button type="button" class="btn danger" id="frenzydiscard">Discard it (no legal play)</button>' : '';
   if (def.type === 'defense' || key === 'forgedWill') return `${intro}<p class="sub">${key === 'forgedWill' ? 'Forged Will is played automatically from a prompt when someone dies.' : 'Defense cards are offered to you automatically when something is aimed at you.'}</p><div class="row">${frenzyDiscard}${back}</div>`;
-  if (key === 'poisonBlade') return `${intro}<p class="sub">Select an attack card (Strike, Betray, Alliance Attack or Ravage) and add the blade there.</p><div class="row">${frenzyDiscard}${back}</div>`;
+  if (key === 'poisonBlade') return `${intro}<p class="sub">Select an attack card (${isMarket() ? 'Strike or Ravage' : 'Strike, Alliance Attack or Ravage'}) and add the blade there.</p><div class="row">${frenzyDiscard}${back}</div>`;
   if (def.type === 'harm') {
     if (key === 'plague') {
       if (p.revealed) return `${intro}<div class="row"><button type="button" class="btn primary" id="plague-discard">Discard Plague</button>${back}</div>`;
@@ -998,19 +1012,21 @@ function cardForm(c) {
     case 'strike': case 'allianceAttack':
       body = `<div class="row"><span class="lbl">Target</span>${playerButtons('target', enemy)}</div>${bladeRow()}`;
       break;
-    case 'betray':
-      body = `<div class="row"><span class="lbl">Ally</span>${playerButtons('target', isAlly)}</div>${bladeRow()}`;
-      break;
     case 'ravage':
       body = `<p class="sub">Ravage reveals your role. Pick a target for each of the three attacks (repeats allowed).</p>
         ${[0, 1, 2].map((k) => `<div class="row"><span class="lbl">Attack ${k + 1}</span>${playerButtons('t' + k, enemy)}</div>`).join('')}
         ${bladeRow(ui.form.blade ? `<span class="lbl" style="min-width:0;margin-left:8px">on attack</span>${[0, 1, 2].map((k) => `<button type="button" class="btn sm ${(ui.form.bladeIndex ?? 0) === k ? 'sel' : ''}" data-set="bladeIndex" data-val="${k}">${k + 1}</button>`).join('')}` : '')}`;
       break;
-    case 'banish': case 'spy': case 'shatter':
+    case 'banish': case 'shatter':
       body = `<div class="row"><span class="lbl">Target</span>${playerButtons('target', enemy)}</div>`;
       break;
-    case 'expose':
-      body = `<div class="row"><span class="lbl">Target</span>${playerButtons('target', (i) => enemy(i) && !v.players[i].revealed)}</div>`;
+    case 'spy': case 'expose': {
+      const mode = ui.form.mode || SHOW_DEFAULT[key];
+      const showBtn = (m, label) => `<button type="button" class="btn sm ${mode === m ? 'sel' : ''}" data-set="mode" data-val="${m}">${label}</button>`;
+      body = `<div class="row"><span class="lbl">Target</span>${playerButtons('target', (i) => enemy(i) && (key === 'spy' || !v.players[i].revealed))}</div>
+        <div class="row"><span class="lbl">Show their ${key === 'spy' ? 'hand' : 'role'} to</span>${showBtn('private', 'Only me')}${showBtn('public', 'Every player')}</div>`;
+      break;
+    }
       break;
     case 'steal':
       body = `<div class="row"><span class="lbl">Target</span>${playerButtons('target', (i) => enemy(i) && v.players[i].handCount > 0)}</div>
@@ -1049,6 +1065,8 @@ function cardForm(c) {
   return `${intro}${notarget}${body}<div class="row">${playBtn(undefined, key === 'usurp' && !ui.form.mode)}${frenzyDiscard}${back}</div>`;
 }
 
+// What Spy and Expose do until you choose.
+const SHOW_DEFAULT = { spy: 'private', expose: 'public' };
 function buildPlay(c) {
   const f = ui.form;
   const a = { type: 'play', card: c.id };
@@ -1059,6 +1077,7 @@ function buildPlay(c) {
     case 'pact': case 'trustAlliance': a.mode = f.mode || 'offer'; a.target = f.target; break;
     case 'forcedFavor': a.mode = f.mode || 'force'; a.target = f.target; a.give = f.give || []; break;
     case 'usurp': a.mode = f.mode; break;
+    case 'spy': case 'expose': a.mode = f.mode || SHOW_DEFAULT[c.key]; a.target = f.target; break;
     case 'steal': a.target = f.target; a.name = f.name; break;
     default: a.target = f.target;
   }

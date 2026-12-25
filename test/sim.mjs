@@ -21,7 +21,7 @@ function candidates(g, p) {
     const tp = () => (tg.length && rnd() < 0.85 ? pick(tg) : pick(all));
     for (let k = 0; k < 10; k++) {
       const a = { type: 'play', card: id, target: rnd() < 0.6 ? tp() : pick(all), targets: [tp(), tp(), tp()], a: pick(all), b: pick(all),
-        mode: pick(['offer', 'end', 'force', 'crown', 'draw']), name: pick(CARD_KEYS), bladeIndex: Math.floor(rnd() * 3) };
+        mode: pick(['offer', 'end', 'force', 'crown', 'draw', 'public', 'private']), name: pick(CARD_KEYS), bladeIndex: Math.floor(rnd() * 3) };
       if (blades.length && rnd() < 0.5) a.blade = blades[0];
       const others = pl.hand.filter((x) => x !== id);
       a.give = others.slice().sort(() => rnd() - 0.5).slice(0, Math.min(2, others.length));
@@ -63,7 +63,7 @@ function respond(g, pr, cheat) {
     case 'jesterDraw': return { source: rnd() < 0.5 ? 'discard' : 'deck' };
     case 'assassin': return { target: rnd() < 0.8 ? pick(pr.options) : null };
     case 'giftOffer': stats.gifts++; return { accept: rnd() < 0.75 };
-    case 'betray': { const card = pr.options.length && rnd() < 0.6 ? pr.options[0] : null; if (card) stats.betrays++; return { card, blade: card && pr.blades.length && rnd() < 0.5 ? pr.blades[0] : null }; }
+    case 'tax': stats.taxes++; return { card: pick(pr.options) };
   }
 }
 
@@ -92,6 +92,7 @@ function checkInvariants(g, where) {
     if (s.alliances.length) throw new Error(`alliance in Black Market @${where}`);
     const bad = Object.values(s.cards).filter((k) => ['pact', 'forcedFavor', 'trustAlliance', 'allianceAttack'].includes(k));
     if (bad.length) throw new Error(`classic-only card in Black Market: ${bad} @${where}`);
+    if (Object.values(s.cards).includes('betray')) throw new Error('Betray is retired');
   } else if (Object.values(s.cards).some((k) => ['stiffArm', 'mistrust'].includes(k))) throw new Error(`Black Market card in Classic @${where}`);
   const roles = s.players.filter((pl) => !pl.out).map((pl) => pl.role);
   // 4 players: every role is unique. 5+: roles can repeat (max two of each), but there is only ever one King.
@@ -151,7 +152,7 @@ async function playOne(gi) {
   return { turns: g.s.turn.n, reason: g.s.winner.reason.replace(/\[\[p:\d\]\]/g, 'P').replace(/\[\[r:(\w+)\]\]/g, '$1').replace(/\[\[c:(\w+)\]\]/g, '$1'), deaths: g.s.deadRoles.length, restored };
 }
 
-const stats = { reasons: {}, turns: 0, deaths: 0, stalls: 0, restored: 0, gifts: 0, betrays: 0, sizes: {} };
+const stats = { reasons: {}, turns: 0, deaths: 0, stalls: 0, restored: 0, gifts: 0, taxes: 0, sizes: {} };
 const crownMoves = {};
 let stiffArms = 0;
 for (let i = 0; i < GAMES; i++) {
@@ -169,4 +170,4 @@ console.log(`avg turns ${(stats.turns / done).toFixed(1)}, avg deaths ${(stats.d
 console.log(stats.reasons);
 console.log('crown movement', crownMoves);
 console.log("player counts", stats.sizes);
-console.log(`Black Market: gift offers ${stats.gifts}, betrays ${stats.betrays}, stiff arms ${stiffArms}`);
+console.log(`gift offers ${stats.gifts}, taxes paid ${stats.taxes}, stiff arms ${stiffArms}`);

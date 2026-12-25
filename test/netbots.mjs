@@ -70,7 +70,7 @@ function bot(name) {
         if (!c.id) return { type: 'endTurn' };
         busy.delete(pr.id); // allow another attempt on the same prompt if this is rejected
         const t = process.env.TARGET && Math.random() < 0.8 ? Number(process.env.TARGET) : pick(others);
-        return { type: 'play', card: c.id, target: t, targets: [t, pick(others), pick(others)], a: seat, b: t, mode: pick(['offer', 'force', 'draw']), name: pick(CARD_KEYS), give: view.hand.filter((x) => x.id !== c.id).slice(0, 2).map((x) => x.id) };
+        return { type: 'play', card: c.id, target: t, targets: [t, pick(others), pick(others)], a: seat, b: t, mode: ['spy', 'expose'].includes(c.key) ? pick(['public', 'private']) : pick(['offer', 'force', 'draw']), name: pick(CARD_KEYS), give: view.hand.filter((x) => x.id !== c.id).slice(0, 2).map((x) => x.id) };
       }
       case 'block': return { card: pr.options.length && Math.random() < 0.4 ? pick(pr.options) : null };
       case 'guess': return { role: process.env.GUESS && Math.random() < 0.7 ? process.env.GUESS : pick(ROLES) };
@@ -80,7 +80,7 @@ function bot(name) {
       case 'jesterDraw': return { source: 'deck' };
       case 'assassin': return { target: pick(pr.options) };
       case 'giftOffer': return { accept: Math.random() < 0.7 };
-      case 'betray': return { card: pr.options.length && Math.random() < 0.6 ? pr.options[0] : null };
+      case 'tax': return { card: pick(pr.options) };
     }
     return {};
   }
