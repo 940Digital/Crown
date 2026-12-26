@@ -100,6 +100,23 @@ const tests = {
     await x.ok(0, { type: 'play', card: x.ids[0][0] }); await x.noBlock(1, 2); await x.ok(1, { card: x.ids[1][0] }); await x.ok(2, { card: x.ids[2][0] });
     assert.equal(x.g.pl(0).lives, 1); assert.ok(x.g.hasCrown(2));
   },
+  'Poison Cup: whoever held it last is the killer and gets the Crown': async () => {
+    for (const roles of [{ 0: 'King' }, { 0: 'Rebel' }]) { // the King dies with the Crown in the center, or its holder dies
+      const crown = roles[0] === 'King' ? [] : ['crown'];
+      const x = await game({ 0: ['steal', ...crown], 1: ['poisonCup'] }, { roles });
+      await x.ok(0, { type: 'play', card: x.ids[0][0], target: 1, name: 'poisonCup' });
+      for (const p of [1, 2, 3]) await x.ok(p, { use: false });
+      assert.equal(x.g.pl(0).lives, 1); assert.ok(x.g.hasCrown(1), 'Steal');
+      const y = await game({ 0: ['misdirect'], 1: ['spy'], 2: ['poisonCup', ...crown] }, { roles: { 1: roles[0] } });
+      await y.ok(0, { type: 'play', card: y.ids[0][0], a: 1, b: 2 }); await y.ok(1, { card: null }); await y.ok(2, { card: null });
+      for (const p of [0, 2, 3]) await y.ok(p, { use: false });
+      assert.equal(y.g.pl(1).lives, 1); assert.ok(y.g.hasCrown(2), 'Misdirect: not the player who played it');
+    }
+    const z = await game({ 0: ['strike'], 1: ['poisonCup'], 2: ['forgedWill'] }, { roles: { 1: 'Rebel', 2: 'King' } });
+    await z.ok(0, { type: 'play', card: z.ids[0][0], target: 1 }); await z.ok(1, { card: null }); await z.ok(0, { role: 'Rebel' });
+    await z.ok(0, { use: false }); await z.ok(3, { use: false }); await z.ok(2, { use: true }); for (const p of [0, 1, 3]) if (z.ask(p)?.type === 'forgedWill') await z.ok(p, { use: false });
+    assert.equal(z.g.pl(2).lives, 1); assert.ok(z.g.hasCrown(1), 'Forged Will');
+  },
   'Tax: no legal play when nobody else has cards': async () => {
     const x = await game({ 0: ['tax'] });
     assert.match(await x.say(0, { type: 'play', card: x.ids[0][0] }), /Nobody/); assert.equal(x.g.playableAtAll(0, x.ids[0][0]), false);

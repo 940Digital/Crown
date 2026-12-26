@@ -709,8 +709,8 @@ export class Game {
           this.pl(x).hand = hy; this.pl(y).hand = hx;
           this.log(`${P(x)} and ${P(y)} swap hands. ${P(x)} now holds ${hy.length}, ${P(y)} holds ${hx.length}.`, { kind: 'skill' });
           const yl = this.pl(y).lives;
-          await this.poisonCheck(x, hy, { from: x === p ? null : p });
-          if (this.pl(y).lives === yl) await this.poisonCheck(y, hx, { from: y === p ? null : p });
+          await this.poisonCheck(x, hy, { from: y });
+          if (this.pl(y).lives === yl) await this.poisonCheck(y, hx, { from: x });
           break;
         }
         case 'banish': {
@@ -824,7 +824,7 @@ export class Game {
             this.log(`${P(p)} took your ${C(this.key(got))}.`, { vis: [t], kind: 'private' });
           }
           this.removeFromHand(t, [got]);
-          await this.receive(p, [got], { from: null });
+          await this.receive(p, [got], { from: t });
           break;
         }
         case 'shatter': {
@@ -1067,6 +1067,7 @@ export class Game {
   }
 
   // Poison Cup kills anyone who gets it without drawing it (from the action deck, or the discard pile in Reverse Form).
+  // from: who held the cards last. They count as the killer, so the Crown goes to them.
   async poisonCheck(p, ids, { from }) {
     if (!this.alive(p)) return;
     const cup = ids.find((id) => this.key(id) === 'poisonCup' && this.pl(p).hand.includes(id));
@@ -1159,7 +1160,7 @@ export class Game {
       this.log(`Your new role is ${R(c.role)}.`, { vis: [v], kind: 'private' });
       break;
     }
-    if (heir != null) await this.receive(heir, hand, { from: null });
+    if (heir != null) await this.receive(heir, hand, { from: v });
     this.checkEnd();
   }
 

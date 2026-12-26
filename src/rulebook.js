@@ -43,7 +43,7 @@ Some skill and role cards create an alliance between two players. For each allia
 
 ## The Crown
 The Crown sits face up in the center at the start of the game. It belongs to no deck. Once someone takes it, it is **a card held face down in their hand**: nobody is told who has it. It moves like any other card.
-- **Kill the King and you take the Crown** into your hand. If the King dies without a killer (for example from their own Steal), the Crown stays in the center.
+- **Kill the King and you take the Crown** into your hand. If the **Poison Cup** kills the King, or whoever holds the Crown, the killer is the player who held the Poison Cup last. If there is no killer left in the game, the Crown stays in the center.
 - **Steal** can take it: name the Crown, or get it as the random card.
 - **Misdirect** swaps it along with the rest of the hand.
 - **Spy** and the Spymaster can see it in a hand.
@@ -86,7 +86,7 @@ Reveal your role to use its ability. Active abilities can be used once per turn.
 
 ## Harm cards (5)
 Harm cards cannot be blocked and cannot be discarded in the discard step. They are shuffled into the action deck from the start, so you can be dealt or draw one at any time.
-- **Poison Cup:** If you receive this card any way other than drawing it, you die. A Jester in Reverse Form draws from the discard pile, so that is safe too. It cannot be blocked and it kills the Knight.
+- **Poison Cup:** If you receive this card any way other than drawing it, you die. A Jester in Reverse Form draws from the discard pile, so that is safe too. Whoever held it last is your killer, even if you stole it from them. It cannot be blocked and it kills the Knight.
 - **Stagger:** You cannot play attack or defense cards without revealing your role. Once your role is revealed you may discard Stagger freely.
 - **Load:** You can hold no more than two other cards (hand limit 3).
 - **Plague:** (Must be played during your turn.) Either discard your entire hand, or reveal your role and give Plague to another player. If your role is already revealed, just discard Plague.
