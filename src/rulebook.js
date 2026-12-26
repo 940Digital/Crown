@@ -80,13 +80,13 @@ Reveal your role to use its ability. Active abilities can be used once per turn.
 - **Jester** (active): At the start of your turn, if you are already revealed, choose whether to enter **Reverse Form** for that whole turn. In Reverse Form:
   - Everything you draw comes from the top of the discard pile, and Foresight looks at the discard pile. If it is empty, you draw nothing.
   - Every card you play or discard goes face down on top of the action deck. Cards other players use still go to the discard pile.
-  - Taking the Poison Cup from the discard pile kills you.
+  - Taking the Poison Cup from the discard pile counts as drawing it, so it does not kill you.
   - It ends with your turn, or when you die. A Fraud who copies the Jester enters Reverse Form for the rest of that turn.
 - **Diplomat** (active + static): Once during your turn, offer an alliance or end one of your alliances without a card (a forced alliance can still only be ended by the player who forced it). The Diplomat and all of their allies get +1 hand limit.
 
 ## Harm cards (5)
 Harm cards cannot be blocked and cannot be discarded in the discard step. They are shuffled into the action deck from the start, so you can be dealt or draw one at any time.
-- **Poison Cup:** If you receive this card any way other than drawing it from the action deck, you die. It cannot be blocked and it kills the Knight.
+- **Poison Cup:** If you receive this card any way other than drawing it, you die. A Jester in Reverse Form draws from the discard pile, so that is safe too. It cannot be blocked and it kills the Knight.
 - **Stagger:** You cannot play attack or defense cards without revealing your role. Once your role is revealed you may discard Stagger freely.
 - **Load:** You can hold no more than two other cards (hand limit 3).
 - **Plague:** (Must be played during your turn.) Either discard your entire hand, or reveal your role and give Plague to another player. If your role is already revealed, just discard Plague.

@@ -757,7 +757,6 @@ export class Game {
           pl.hand.push(card);
           this.log(`${P(p)} takes one of them and puts the rest back on top.`, { kind: 'skill' });
           this.log(`You took ${C(this.key(card))}.`, { vis: [p], kind: 'private' });
-          if (back) await this.poisonCheck(p, [card], { from: null });
           break;
         }
         case 'strategize': {
@@ -1067,7 +1066,7 @@ export class Game {
     await this.poisonCheck(p, ids, { from });
   }
 
-  // Poison Cup kills anyone who gets it without drawing it from the action deck.
+  // Poison Cup kills anyone who gets it without drawing it (from the action deck, or the discard pile in Reverse Form).
   async poisonCheck(p, ids, { from }) {
     if (!this.alive(p)) return;
     const cup = ids.find((id) => this.key(id) === 'poisonCup' && this.pl(p).hand.includes(id));
@@ -1201,7 +1200,7 @@ export class Game {
     if (n > 0 && this.reversed(p)) {
       const took = s.discard.splice(-n).reverse();
       this.log(took.length ? `${P(p)} takes ${this.cardList(took)} from the discard pile.` : `The discard pile is empty, so ${P(p)} draws nothing.`, { kind: 'draw' });
-      await this.receive(p, took, { from: null });
+      this.pl(p).hand.push(...took); // still a draw, so the Poison Cup is harmless
       return;
     }
     const got = [];

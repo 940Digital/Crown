@@ -893,7 +893,7 @@ function promptPanel(pr, errHtml) {
     case 'reverse':
       return `<div class="panel"><h3>Jester: enter Reverse Form? ${timerHTML(pr.deadline)}</h3>
         <p class="lead">It lasts this whole turn. You draw from the discard pile (${pr.discard} card${pr.discard === 1 ? '' : 's'}), and the cards you play or discard go face down on top of the action deck.</p>
-        <p class="sub">${v.decks.discard.length ? `Top of the discard pile: ${v.decks.discard.slice(-5).reverse().map((k) => esc(cardName(k))).join(', ')}.` : 'The discard pile is empty, so you would draw nothing.'} Taking a Poison Cup from it kills you.</p>
+        <p class="sub">${v.decks.discard.length ? `Top of the discard pile: ${v.decks.discard.slice(-5).reverse().map((k) => esc(cardName(k))).join(', ')}.` : 'The discard pile is empty, so you would draw nothing.'}</p>
         ${errHtml}<div class="row"><button type="button" class="btn ${pr.discard ? 'primary' : ''}" data-reverse="1">Enter Reverse Form</button><button type="button" class="btn ${pr.discard ? '' : 'primary'}" data-reverse="0">Play a normal turn</button></div></div>`;
     case 'foresight':
       return `<div class="panel"><h3>${fmt('[[c:foresight]]')}: take one card ${timerHTML(pr.deadline)}</h3>

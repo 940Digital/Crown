@@ -209,7 +209,10 @@ const tests = {
     assert.deepEqual(y.g.s.discard.map((c) => y.g.key(c)), ['spy', 'purity']); assert.equal(y.g.pl(0).hand.length, 3);
     const z = await jester({ 0: ['purity'] }); await z.ok(0, { reverse: true }); await z.ok(0, { type: 'play', card: z.ids[0][0] }); assert.deepEqual(z.keys(0), [], 'an empty pile gives nothing');
     const c = await jester({ 0: ['foresight'] }, 'spy', 'poisonCup'); await c.ok(0, { reverse: true }); await c.ok(0, { type: 'play', card: c.ids[0][0] });
-    await c.ok(0, { card: c.ask(0).options[0] }); assert.equal(c.g.pl(0).lives, 1); assert.ok(!c.g.reversed(0), 'dying ends it');
+    await c.ok(0, { card: c.ask(0).options[0] }); assert.deepEqual([c.keys(0), c.g.pl(0).lives], [['poisonCup'], 0], 'Foresight takes the Poison Cup safely');
+    const e = await jester({ 0: ['strike'] }, 'poisonCup'); await e.ok(0, { reverse: true }); await e.ok(0, { type: 'endTurn' }); assert.deepEqual([e.keys(0), e.g.pl(0).lives], [['poisonCup', 'strike'], 0], 'so does a draw');
+    const f = await jester({ 0: ['tax'], 1: ['poisonCup'] }, 'spy'); await f.ok(0, { reverse: true }); await f.ok(0, { type: 'play', card: f.ids[0][0] }); await f.ok(1, { card: null }); await f.ok(1, { card: f.ids[1][0] });
+    assert.equal(f.g.pl(0).lives, 1, 'being given it still kills'); assert.ok(!f.g.reversed(0), 'dying ends Reverse Form');
   },
   'Reverse Form: discarding down goes on the deck face down; a restored game asks again': async () => {
     const saves = []; const x = await game({ 0: ['guard', 'guard', 'strike', 'spy', 'steal', 'banish'] .filter((k, i, a) => a.indexOf(k) === i).concat('dodge') }, { onStable: (s) => saves.push(s), edit: (s) => { Object.assign(s.players[0], { role: 'Jester', revealed: true }); s.discard.push(s.actionDeck.pop()); } });

@@ -58,7 +58,7 @@ export const CARDS = {
   // The Crown is not in any deck. It starts face up in the center and, once taken, is held face down in a hand like any card.
   crown: { name: 'Crown', type: 'crown', count: 0, text: 'Kill the King to take it. Hidden in your hand. If you die holding it, your killer takes it. Once the role deck is empty, play it to win.' },
 
-  poisonCup: { name: 'Poison Cup', type: 'harm', count: 1, text: 'If you receive this any way other than drawing it from the action deck, you die. Kills the Knight.' },
+  poisonCup: { name: 'Poison Cup', type: 'harm', count: 1, text: 'If you receive this any way other than drawing it, you die. Kills the Knight.' },
   stagger: { name: 'Stagger', type: 'harm', count: 1, text: 'You cannot play attack or defense cards without revealing your role. Discard freely once revealed.' },
   load: { name: 'Load', type: 'harm', count: 1, text: 'You can hold no more than two other cards (hand limit 3).' },
   plague: { name: 'Plague', type: 'harm', count: 1, text: 'Must be played on your turn: discard your whole hand, or reveal your role and give Plague away. If already revealed, just discard it.' },
