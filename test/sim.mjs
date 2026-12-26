@@ -59,8 +59,10 @@ function respond(g, pr, cheat) {
     case 'guess': return { role: rnd() < cheat ? s.players[pr.target].role : pick(ROLES) };
     case 'offer': return { accept: rnd() < 0.5 };
     case 'forgedWill': return { use: !!g.has(p, 'forgedWill') && rnd() < 0.7 };
-    case 'discard': return { cards: pr.options.slice().sort(() => rnd() - 0.5).slice(0, pr.count), toDeck: pr.jester && rnd() < 0.5 };
-    case 'jesterDraw': return { source: rnd() < 0.5 ? 'discard' : 'deck' };
+    case 'discard': return { cards: pr.options.slice().sort(() => rnd() - 0.5).slice(0, pr.count) };
+    case 'reverse': stats.reverse++; return { reverse: rnd() < 0.5 };
+    case 'foresight': return { card: pick(pr.options) };
+    case 'warHorn': if (!pr.options.length || rnd() < 0.3) return { card: null }; stats.joins++; return { card: pick(pr.options) };
     case 'assassin': return { target: rnd() < 0.8 ? pick(pr.options) : null };
     case 'giftOffer': stats.gifts++; return { accept: rnd() < 0.75 };
     case 'tax': stats.taxes++; return { card: pick(pr.options) };
@@ -75,7 +77,7 @@ function checkInvariants(g, where) {
   s.actionDeck.forEach((id) => put(id, 'deck'));
   s.discard.forEach((id) => put(id, 'discard'));
   s.limbo.forEach((id) => put(id, 'limbo'));
-  s.roleDeck.forEach((c) => c.harm && put(c.harm, 'roleDeck'));
+  if (s.roleDeck.some((c) => !c.role)) throw new Error(`role deck holds something else @${where}`);
   if (s.crown.center) put(s.crown.id, 'center');
   if (s.discard.includes(s.crown.id) || s.actionDeck.includes(s.crown.id)) throw new Error(`Crown in a pile @${where}`);
   const total = Object.keys(s.cards).length;
@@ -95,10 +97,9 @@ function checkInvariants(g, where) {
     if (Object.values(s.cards).includes('betray')) throw new Error('Betray is retired');
   } else if (Object.values(s.cards).some((k) => ['stiffArm', 'mistrust'].includes(k))) throw new Error(`Black Market card in Classic @${where}`);
   const roles = s.players.filter((pl) => !pl.out).map((pl) => pl.role);
-  // 4 players: every role is unique. 5+: roles can repeat (max two of each), but there is only ever one King.
+  // At most two of each role, plus one extra from the role deck, and only ever one King.
   const rc = {}; for (const r of [...roles, ...s.roleDeck.filter((c) => c.role).map((c) => c.role), ...s.deadRoles.map((d) => d.role)]) rc[r] = (rc[r] || 0) + 1;
-  if (s.n === 4 && new Set(roles).size !== roles.length) throw new Error(`duplicate roles ${roles} @${where}`);
-  if (roles.filter((r) => r === 'King').length > 1 || (rc.King || 0) > 1 || Object.values(rc).some((c) => c > 2)) throw new Error(`bad role counts ${JSON.stringify(rc)} @${where}`);
+  if (roles.filter((r) => r === 'King').length > 1 || (rc.King || 0) > 1 || Object.values(rc).some((c) => c > 3)) throw new Error(`bad role counts ${JSON.stringify(rc)} @${where}`);
 }
 
 async function playOne(gi) {
@@ -152,7 +153,7 @@ async function playOne(gi) {
   return { turns: g.s.turn.n, reason: g.s.winner.reason.replace(/\[\[p:\d\]\]/g, 'P').replace(/\[\[r:(\w+)\]\]/g, '$1').replace(/\[\[c:(\w+)\]\]/g, '$1'), deaths: g.s.deadRoles.length, restored };
 }
 
-const stats = { reasons: {}, turns: 0, deaths: 0, stalls: 0, restored: 0, gifts: 0, taxes: 0, sizes: {} };
+const stats = { reasons: {}, turns: 0, deaths: 0, stalls: 0, restored: 0, gifts: 0, taxes: 0, reverse: 0, joins: 0, sizes: {} };
 const crownMoves = {};
 let stiffArms = 0;
 for (let i = 0; i < GAMES; i++) {
@@ -170,4 +171,4 @@ console.log(`avg turns ${(stats.turns / done).toFixed(1)}, avg deaths ${(stats.d
 console.log(stats.reasons);
 console.log('crown movement', crownMoves);
 console.log("player counts", stats.sizes);
-console.log(`gift offers ${stats.gifts}, taxes paid ${stats.taxes}, stiff arms ${stiffArms}`);
+console.log(`gift offers ${stats.gifts}, taxes paid ${stats.taxes}, stiff arms ${stiffArms}, Reverse Form choices ${stats.reverse}, War Horn joins ${stats.joins}`);

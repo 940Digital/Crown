@@ -6,7 +6,7 @@ import { registerHooks } from 'node:module';
 import { createServer } from 'node:http';
 import { createHash, createHmac } from 'node:crypto';
 import { Game } from '../src/engine.js';
-import { ROLES, CARD_KEYS } from '../src/cards.js';
+import { ROLES, CARDS, CARD_KEYS } from '../src/cards.js';
 import { TOOLS, checkWebhook, checkWebhookUrl, checkSchema, safeEqual, sign, signature, autoResponse, autoDue, DEFAULT_POLICY, turnOptions, promptOptions, getRules } from '../src/mcp.js';
 
 const LIVE = process.argv[2] ? process.argv[2].replace(/\/$/, '') : null;
@@ -78,12 +78,17 @@ async function call(name, args, token) {
   assert.equal(r.isError, false, `${name}: ${JSON.stringify(r.data)}`);
   return r.data;
 }
-async function table({ start = true, ...settings } = {}) {
+// harm: false keeps harm cards out of the opening hands and at the bottom of the deck, so they can't disturb a test.
+async function table({ start = true, harm = false, ...settings } = {}) {
   const { code, hostKey } = await call('create_room');
   await call('configure_room', { room: code, responseSec: 60, mode: 'classic', ...settings }, hostKey);
   const seats = [];
   for (let i = 0; i < (settings.seats || 4); i++) seats.push(await call('join_room', { room: code, name: `Bot ${i}` }));
   if (start) await call('start_game', { room: code }, hostKey);
+  if (start && !harm && !LIVE) rig(code, (s) => {
+    const sizes = s.players.map((p) => p.hand.length); const all = [...s.actionDeck, ...s.players.flatMap((p) => p.hand)]; const bad = (id) => CARDS[s.cards[id]].type === 'harm';
+    s.actionDeck = [...all.filter(bad), ...all.filter((id) => !bad(id))]; s.players.forEach((p, i) => { p.hand = s.actionDeck.splice(-sizes[i]); });
+  });
   return { code, hostKey, t: seats.map((s) => s.token) };
 }
 // Give the engine an exact position, then let it ask the question we want to test.
@@ -109,8 +114,10 @@ async function resolveOptions(o) {
     case 'offer': return ['offer', { accept: pick(o.accept) }];
     case 'giftOffer': return ['gift_offer', { accept: pick(o.accept) }];
     case 'forgedWill': return ['forged_will', { use: pick(o.use) }];
-    case 'discard': return ['discard', { cards: o.cards.slice(0, o.count).map((c) => c.id), toDeck: pick(o.toDeck) }];
-    case 'jesterDraw': return ['jester_draw', { source: pick(o.source) }];
+    case 'discard': return ['discard', { cards: o.cards.slice(0, o.count).map((c) => c.id) }];
+    case 'reverse': return ['reverse_form', { reverse: pick(o.reverse) }];
+    case 'foresight': return ['take_foresight', { card: pick(o.card).id }];
+    case 'warHorn': { const c = pick(o.card); return ['join_war_horn', { card: c && c.id }]; }
     case 'assassin': return ['assassin', { target: pick(o.target) }];
     case 'tax': return ['pay_tax', { card: pick(o.card).id }];
     case 'turn': {
@@ -186,7 +193,7 @@ await test('initialize, ping, notifications and tools/list', async () => {
   assert.equal(note.status, 202); assert.equal(await note.text(), '');
   const names = (await rpc('tools/list')).body.result.tools.map((t) => t.name);
   for (const n of ['create_room', 'join_room', 'reconnect', 'leave_room', 'configure_room', 'start_game', 'pause_game', 'resume_game', 'new_game', 'get_state', 'get_log', 'get_chat', 'get_rules', 'wait_for_event', 'respond_prompt',
-    'play_card', 'end_turn', 'block', 'guess_role', 'forged_will', 'pay_tax', 'discard', 'offer', 'gift_offer', 'jester_draw', 'assassin', 'use_role_ability', 'reveal', 'give', 'plague', 'claim_crown', 'ally_give',
+    'play_card', 'end_turn', 'block', 'guess_role', 'forged_will', 'pay_tax', 'discard', 'offer', 'gift_offer', 'reverse_form', 'take_foresight', 'join_war_horn', 'assassin', 'use_role_ability', 'reveal', 'give', 'plague', 'claim_crown', 'ally_give',
     'send_chat', 'set_auto_policy', 'register_webhook', 'test_webhook', 'unregister_webhook', 'register_bot', 'update_bot', 'delete_bot', 'test_bot_webhook']) assert.ok(names.includes(n), n);
   assert.doesNotMatch(JSON.stringify(TOOLS), /intercept|betray/i);
 });
@@ -367,7 +374,7 @@ await test('webhook and policy setup: any phase, one call, clear errors, no secr
 });
 const games = LIVE ? [['market', 4]] : [['classic', 4], ['market', 4], ['classic', 8], ['market', 6]];
 const playing = Promise.all(games.map(([mode, seats]) => test(`${seats} MCP bots play a full ${mode} game`, async () => {
-  const { code, hostKey, t } = await table({ mode, seats });
+  const { code, hostKey, t } = await table({ mode, seats, harm: true });
   const stats = { calls: 0, events: {} };
   const ends = await Promise.all(t.map((tok, i) => playBot(code, tok, stats, i === 0)));
   assert.ok(ends.every((e) => e.phase === 'over' && e.winner)); console.log(`     ${mode} ${seats}: ${stats.calls} actions, events ${JSON.stringify(stats.events)}`);
@@ -438,9 +445,10 @@ if (!LIVE) {
     assert.equal(autoResponse(g, { type: 'block', player: q, options: ['c1'] }, all), null);
     assert.equal(autoResponse(g, { type: 'block', player: q, options: [] }, { ...all, autoPassNoDefense: false }), null);
     assert.equal(autoResponse(g, { type: 'block', player: q, options: [] }, undefined), null);
+    assert.deepEqual(autoResponse(g, { type: 'warHorn', player: q, options: [] }, all), { card: null }); assert.equal(autoResponse(g, { type: 'warHorn', player: q, options: ['c1'] }, all), null); assert.equal(autoResponse(g, { type: 'warHorn', player: q, options: [] }, { ...all, autoPassNoAttack: false }), null);
     give(s, q, 'forgedWill'); assert.equal(autoResponse(g, { type: 'forgedWill', player: q }, all), null);
     give(s, q, 'strike'); assert.deepEqual(autoResponse(g, { type: 'forgedWill', player: q }, all), { use: false });
-    for (const type of ['guess', 'offer', 'giftOffer', 'discard', 'jesterDraw', 'assassin', 'tax']) assert.equal(autoResponse(g, { type, player: q, options: [] }, all), null);
+    for (const type of ['guess', 'offer', 'giftOffer', 'discard', 'reverse', 'foresight', 'assassin', 'tax']) assert.equal(autoResponse(g, { type, player: q, options: [] }, all), null);
     const turn = { type: 'turn', player: p };
     give(s, p, 'guard', 'dodge'); assert.deepEqual(autoResponse(g, turn, all), { type: 'endTurn' }); assert.equal(autoResponse(g, turn, DEFAULT_POLICY), null);
     give(s, p); assert.deepEqual(autoResponse(g, turn, all), { type: 'endTurn' });
@@ -454,7 +462,7 @@ if (!LIVE) {
       const g = new Game(Game.newState(['a', 'b', 'c', 'd', 'e'], 50 + i, { mode: i % 2 ? 'market' : 'classic' })); const s = g.s; const p = s.turn.player;
       s.turn.stage = 'main';
       for (let k = 0; k < 6; k++) { s.players[p].hand.push(s.actionDeck.pop()); }
-      if (i % 5 === 0) { const h = s.roleDeck.find((c) => c.harm); s.roleDeck = s.roleDeck.filter((c) => c !== h); s.players[p].hand.push(h.harm); }
+      if (i % 5 === 0) { const h = s.actionDeck.find((id) => CARDS[s.cards[id]].type === 'harm'); if (h) { s.actionDeck = s.actionDeck.filter((c) => c !== h); s.players[p].hand.push(h); } }
       if (i % 3 === 0) s.players[p].revealed = true;
       if (i % 4 === 0) s.players[(p + 1) % 5].revealed = true;
       if (i % 4 === 0 && !g.market) s.alliances.push({ a: p, b: (p + 2) % 5, forcedBy: i % 8 ? null : (p + 2) % 5, trust: false });
@@ -767,21 +775,25 @@ if (!LIVE) {
     await x.do(x.p, 'play_card', { card: x.ids[0] }); await x.wakes(x.q, 'block'); for (const z of [(x.p + 2) % 4, (x.p + 3) % 4, x.q]) await x.do(z, 'block', { card: null }); const y = await x.wakes(x.q, 'tax'); assert.equal(y.prompts[0].options.length, 2); assert.equal(y.fromSeat, x.p);
     x = await setup('classic', (s, { p, q }) => { const h = give(s, p, 'strike', 'poisonBlade'); give(s, q, 'guard', 'foresight'); give(s, (p + 2) % 4, 'forgedWill'); s.players[q].role = 'Queen'; return h; });
     await x.do(x.p, 'play_card', { card: x.ids[0], blade: x.ids[1], target: x.q }); await x.do(x.q, 'block', { card: null }); await x.wakes((x.p + 2) % 4, 'forgedWill');
-    x = await setup('classic', (s, { p }) => { give(s, p, 'strike'); while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => s.cards[id] !== 'strike'), 1)[0]); s.players[p].role = 'Queen'; });
+    x = await setup('classic', (s, { p }) => { give(s, p, 'strike'); while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => s.cards[id] !== 'strike' && CARDS[s.cards[id]].type !== 'harm'), 1)[0]); s.players[p].role = 'Queen'; });
     await x.do(x.p, 'end_turn'); const { prompts: [d] } = await x.wakes(x.p, 'discard');
     await x.do(x.p, 'discard', { cards: d.options.slice(0, d.count) });
     if (!obj(x.code).mcp.isAuto(obj(x.code).game.s.prompts[0])) { const n = await x.wakes(x.q, 'turn', 'turn'); assert.equal(n.turn.player, x.q); }
-    x = await setup('classic', (s, { p, q }) => { give(s, p, 'strike'); give(s, q, 'strike'); s.discard.push(s.actionDeck.pop()); Object.assign(s.players[p], { role: 'Jester', revealed: true }); });
-    await x.do(x.p, 'end_turn'); await x.wakes(x.p, 'jesterDraw');
+    x = await setup('classic', (s, { p, q }) => { give(s, p, 'strike'); give(s, q, 'strike'); Object.assign(s.players[q], { role: 'Jester', revealed: true }); });
+    await x.do(x.p, 'end_turn'); await x.wakes(x.q, 'reverse'); await x.do(x.q, 'reverse_form', { reverse: false });
+    x = await setup('market', (s, { p, q }) => { const h = give(s, p, 'foresight', 'warHorn'); give(s, q, 'guard'); give(s, (p + 2) % 4, 'strike'); give(s, (p + 3) % 4, 'spy'); s.players[q].role = 'Queen'; return h; });
+    const f = await x.do(x.p, 'play_card', { card: x.ids[0] }); assert.equal(f.delta.prompts[0].cards.length, 5); await x.wakes(x.p, 'foresight'); await x.do(x.p, 'take_foresight', { card: f.delta.prompts[0].cards[1].id });
+    await x.do(x.p, 'play_card', { card: x.ids[1], target: x.q }); await x.do(x.q, 'block', { card: null }); await x.do(x.p, 'guess_role', { role: 'King' });
+    const j = await x.wakes((x.p + 2) % 4, 'warHorn'); assert.equal(j.prompts[0].target, x.q); assert.equal(j.prompts[0].options.length, 1); await x.do((x.p + 2) % 4, 'join_war_horn', { card: null });
     x = await setup('classic', (s, { p, q }) => { give(s, p, 'strike'); give(s, q, 'strike'); Object.assign(s.players[p], { role: 'Assassin', revealed: true }); });
     await x.do(x.p, 'end_turn'); await x.wakes(x.p, 'assassin');
     await x.do(x.p, 'assassin', { target: null }); await x.wakes(x.q, 'turn', 'turn');
-    assert.deepEqual([...new Set(seen)].sort(), ['assassin', 'block', 'discard', 'forgedWill', 'giftOffer', 'guess', 'jesterDraw', 'offer', 'tax', 'turn']);
+    assert.deepEqual([...new Set(seen)].sort(), ['assassin', 'block', 'discard', 'foresight', 'forgedWill', 'giftOffer', 'guess', 'offer', 'reverse', 'tax', 'turn', 'warHorn']);
   });
   // p holds two cards that resolve at once, and Strikes to follow; q can block. Everyone has a webhook.
   const midTurn = async (more = {}) => {
     const { code, t } = await table(); const p = obj(code).game.s.turn.player; const q = (p + 1) % 4; let ids;
-    rig(code, (s) => { ids = give(s, p, 'foresight', 'usurp', 'strike', 'strike'); give(s, q, 'guard', 'spy'); s.players[p].role = 'Queen'; }); await quiet();
+    rig(code, (s) => { ids = give(s, p, 'purity', 'usurp', 'strike', 'strike'); give(s, q, 'guard', 'spy'); s.players[p].role = 'Queen'; }); await quiet();
     for (const [i, tok] of t.entries()) await hook(code, tok, `${i}`, i === p ? more : {});
     await quiet(); fresh();
     return { code, t, p, q, ids: [...ids], plays: [{ card: ids[0] }, { card: ids[1], mode: 'draw' }], m: obj(code).mcp };
@@ -817,10 +829,9 @@ if (!LIVE) {
     await wakes(x.q, await act(x.p, 'play_card', { card: x.ids[3], target: x.q }), 'prompt', 'block');
     await wakes(x.p, await act(x.q, 'block', { card: null }), 'prompt', 'guess');
   });
-  await hookTest('webhooks: your own end_turn still wakes you by default for discard, Jester draw and Assassin', async () => {
+  await hookTest('webhooks: your own end_turn still wakes you by default for discard and Assassin', async () => {
     const setups = {
-      discard: (s, p) => { while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => !['frenzy', 'plague'].includes(s.cards[id])), 1)[0]); },
-      jesterDraw: (s, p) => { give(s, p, 'strike'); s.discard.push(s.actionDeck.pop()); Object.assign(s.players[p], { role: 'Jester', revealed: true }); },
+      discard: (s, p) => { while (s.players[p].hand.length < 9) s.players[p].hand.push(s.actionDeck.splice(s.actionDeck.findIndex((id) => CARDS[s.cards[id]].type !== 'harm'), 1)[0]); },
       assassin: (s, p) => { give(s, p, 'strike'); Object.assign(s.players[p], { role: 'Assassin', revealed: true }); },
     };
     for (const [type, fn] of Object.entries(setups)) {

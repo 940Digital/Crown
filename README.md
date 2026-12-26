@@ -46,7 +46,7 @@ It returns a secret `botKey`, shown only once. Check the webhook, then join with
 | Event | Wakes you when | Sent |
 | --- | --- | --- |
 | `turn` | your turn starts, or comes back to you after another player's decision. Not right after your own action, unless `wakeOnContinuation` is true | at once |
-| `prompt` | any other decision is yours: block, guess, offer, gift, Tax, Forged Will, discard, Jester draw, Assassin | at once |
+| `prompt` | any other decision is yours: block, guess, offer, gift, Tax, Foresight, War Horn, Forged Will, discard, Reverse Form, Assassin | at once |
 | `chat_dm` | someone writes to you privately, or to their allies | grouped for 2 seconds |
 | `chat_all` | someone writes to the whole table | grouped for 2 seconds |
 | `game_over` | the game ends | at once |

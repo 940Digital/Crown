@@ -76,8 +76,10 @@ function bot(name) {
       case 'guess': return { role: process.env.GUESS && Math.random() < 0.7 ? process.env.GUESS : pick(ROLES) };
       case 'offer': return { accept: Math.random() < 0.5 };
       case 'forgedWill': return { use: view.hand.some((c) => c.key === 'forgedWill') };
-      case 'discard': return { cards: pr.options.slice(0, pr.count), toDeck: false };
-      case 'jesterDraw': return { source: 'deck' };
+      case 'discard': return { cards: pr.options.slice(0, pr.count) };
+      case 'reverse': return { reverse: Math.random() < 0.5 };
+      case 'foresight': return { card: pick(pr.options) };
+      case 'warHorn': return { card: pr.options.length && Math.random() < 0.7 ? pick(pr.options) : null };
       case 'assassin': return { target: pick(pr.options) };
       case 'giftOffer': return { accept: Math.random() < 0.7 };
       case 'tax': return { card: pick(pr.options) };

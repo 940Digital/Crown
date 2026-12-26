@@ -10,7 +10,7 @@ const DEFAULT_VERSION = '2025-06-18';
 const MAX_BODY = 64 * 1024;
 const MAX_WAIT_SEC = 50;
 const AUTH_ERROR = -32001;
-const ATTACKS = ['strike', 'allianceAttack', 'ravage'];
+const ATTACKS = ['strike', 'allianceAttack', 'ravage', 'warHorn'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- tool list
@@ -24,6 +24,7 @@ const orNull = (schema) => ({ ...schema, type: [schema.type, 'null'] });
 
 const POLICY_ARGS = {
   autoPassNoDefense: bool('Pass blocks when you hold no defense card.', { default: true }), autoPassNoForgedWill: bool('Pass Forged Will windows when you do not hold it.', { default: true }),
+  autoPassNoAttack: bool('Pass War Horn windows when you hold no attack card to join with.', { default: true }),
   autoEndTurnOnlyDefense: bool('End your turn when you hold only defense cards (or nothing) and have no ability, Crown or obligation to use.', { default: false }),
   delayMinSec: { type: 'number', description: 'Shortest delay.', minimum: 1, maximum: 60, default: 3 }, delayMaxSec: { type: 'number', description: 'Longest delay.', minimum: 1, maximum: 60, default: 8 },
 };
@@ -31,7 +32,7 @@ const HOOK_EVENTS = ['prompt', 'turn', 'chat_dm', 'chat_all', 'game_over'];
 const DEFAULT_SIG_HEADER = 'X-Crown-Signature';
 const HOOK_ARGS = {
   url: str('Public https URL.', { maxLength: 2048 }), secret: str('Signing secret, 8 to 256 characters.', { minLength: 8, maxLength: 256 }),
-  events: list({ type: 'string', enum: [...HOOK_EVENTS, 'chat'] }, 'What wakes you. Default: all. turn: your turn is waiting for a move. prompt: any other decision (block, guess, offer, discard...), so subscribe to both. chat_dm: private and ally chat. chat_all: table chat. chat: both kinds of chat.', { minItems: 1, maxItems: 6 }),
+  events: list({ type: 'string', enum: [...HOOK_EVENTS, 'chat'] }, 'What wakes you. Default: all. turn: your turn is waiting for a move. prompt: any other decision (block, guess, offer, discard, War Horn...), so subscribe to both. chat_dm: private and ally chat. chat_all: table chat. chat: both kinds of chat.', { minItems: 1, maxItems: 6 }),
   sigFormat: str('raw: hex HMAC-SHA256 of the body. stripe: "t=<unix seconds>,v1=<hex HMAC-SHA256 of t.body>".', { enum: ['raw', 'stripe'], default: 'raw' }),
   signatureHeader: str('Header that carries the signature.', { maxLength: 64, default: DEFAULT_SIG_HEADER }),
   authHeader: str('Extra header to send, such as X-Api-Key. Needs authValue.', { maxLength: 64 }), authValue: str('Value of authHeader. Never shown again.', { minLength: 1, maxLength: 1024 }),
@@ -101,10 +102,12 @@ tool('block', 'seat', 'Answer a block prompt.', { card: orNull(cardId('Defense c
 tool('guess_role', 'seat', 'Name the role of the player you attacked.', { role: str('Role.', { enum: ROLES }) }, ['role']);
 tool('forged_will', 'seat', 'Answer a Forged Will prompt.', { use: bool('true to play Forged Will, false to pass.') }, ['use']);
 tool('pay_tax', 'seat', 'Answer a Tax prompt: choose the card you must give.', { card: cardId('Card id from your hand.') }, ['card']);
-tool('discard', 'seat', 'Answer a discard prompt. On your turn, with one card: discard a harm card you may discard, or an unplayable Frenzy card.', { cards: list(cardId('Card id.'), 'Card ids to discard.', { minItems: 1, maxItems: 60 }), toDeck: bool('Revealed Jester only: put them on top of the action deck.') }, ['cards']);
+tool('discard', 'seat', 'Answer a discard prompt. On your turn, with one card: discard a harm card you may discard, or an unplayable Frenzy card.', { cards: list(cardId('Card id.'), 'Card ids to discard.', { minItems: 1, maxItems: 60 }) }, ['cards']);
 tool('offer', 'seat', 'Answer an alliance offer.', { accept: bool('Accept or decline.') }, ['accept']);
 tool('gift_offer', 'seat', 'Black Market: answer a gift offer.', { accept: bool('Accept or reject.') }, ['accept']);
-tool('jester_draw', 'seat', 'Revealed Jester: choose where to draw from.', { source: str('Pile.', { enum: ['deck', 'discard'] }) }, ['source']);
+tool('reverse_form', 'seat', 'Revealed Jester, at the start of your turn: choose whether to spend the whole turn in Reverse Form. In it you draw from the discard pile, and the cards you play or discard go on top of the action deck.', { reverse: bool('true to enter Reverse Form, false for a normal turn.') }, ['reverse']);
+tool('take_foresight', 'seat', 'Answer a Foresight prompt: take one of the cards you looked at. The rest go back on top in the same order.', { card: cardId('Card id from the prompt.') }, ['card']);
+tool('join_war_horn', 'seat', 'Answer a War Horn prompt: play one attack card out of turn against its target, or pass. Every hit of a Ravage or Alliance Attack lands on that player.', { card: orNull(cardId('Attack card id, or null to pass.')) }, ['card']);
 tool('assassin', 'seat', 'Revealed Assassin: attack after your turn.', { target: orNull(seatNo('Target seat, or null to skip.')) }, ['target']);
 tool('use_role_ability', 'seat', 'Your turn: use a revealed role ability.', {
   ability: str('Ability.', { enum: ['Spymaster', 'Rebel', 'Fraud', 'Diplomat'] }), target: seatNo('Spymaster, Diplomat: target seat.'),
@@ -264,7 +267,7 @@ export function getRules(key) {
 }
 
 // ---------------------------------------------------------------- auto-pass (pure)
-export const DEFAULT_POLICY = { autoPassNoDefense: true, autoPassNoForgedWill: true, autoEndTurnOnlyDefense: false, delayMinSec: 3, delayMaxSec: 8 };
+export const DEFAULT_POLICY = { autoPassNoDefense: true, autoPassNoForgedWill: true, autoPassNoAttack: true, autoEndTurnOnlyDefense: false, delayMinSec: 3, delayMaxSec: 8 };
 // Policies from weakest to strongest; the defaults fill the gaps. Returns { policy } or { error }.
 export function checkPolicy(...layers) {
   const all = Object.assign({ ...DEFAULT_POLICY }, ...layers);
@@ -278,6 +281,7 @@ export function autoResponse(game, pr, policy) {
   if (!policy) return null;
   switch (pr.type) {
     case 'block': return policy.autoPassNoDefense && pr.options.length === 0 ? { card: null } : null;
+    case 'warHorn': return policy.autoPassNoAttack && pr.options.length === 0 ? { card: null } : null;
     case 'forgedWill': return policy.autoPassNoForgedWill && !game.has(pr.player, 'forgedWill') ? { use: false } : null;
     case 'turn': {
       if (!policy.autoEndTurnOnlyDefense) return null;
@@ -303,13 +307,14 @@ export function promptOptions(game, pr) {
   const out = { id: pr.id, type: pr.type };
   switch (pr.type) {
     case 'block': return { ...out, card: [null, ...cards(pr.options)] };
+    case 'warHorn': return { ...out, target: pr.target, card: [null, ...cards(pr.options)] };
     case 'guess': return { ...out, role: ROLES };
     case 'offer': case 'giftOffer': return { ...out, accept: [true, false] };
     case 'forgedWill': return { ...out, use: game.has(p, 'forgedWill') ? [true, false] : [false] };
-    case 'discard': return { ...out, count: pr.count, cards: cards(pr.options), toDeck: pr.jester ? [true, false] : [false] };
-    case 'jesterDraw': return { ...out, source: game.s.discard.length ? ['deck', 'discard'] : ['deck'] };
+    case 'discard': return { ...out, count: pr.count, cards: cards(pr.options) };
+    case 'reverse': return { ...out, reverse: [true, false] };
     case 'assassin': return { ...out, target: [null, ...pr.options] };
-    case 'tax': return { ...out, card: cards(pr.options) };
+    case 'tax': case 'foresight': return { ...out, card: cards(pr.options) };
     case 'turn': return { ...out, actions: turnOptions(game, p) };
     default: return out;
   }
@@ -331,7 +336,7 @@ export function turnOptions(game, p) {
     if (key === 'poisonBlade' || (key !== 'frenzy' && !game.playableAtAll(p, card))) continue;
     const o = { card, key };
     switch (key) {
-      case 'strike': case 'allianceAttack': case 'banish': case 'shatter': o.target = enemies; break;
+      case 'strike': case 'allianceAttack': case 'warHorn': case 'banish': case 'shatter': o.target = enemies; break;
       case 'spy': o.target = enemies; o.mode = ['public', 'private']; break;
       case 'expose': o.target = enemies.filter((t) => !game.pl(t).revealed); o.mode = ['public', 'private']; break;
       case 'ravage': o.targets = { pick: 3, repeats: true, from: enemies }; break;
@@ -536,7 +541,9 @@ const ACTIONS = {
   pay_tax: ['tax', (a) => keep(a, 'card')],
   offer: ['offer', (a) => keep(a, 'accept')],
   gift_offer: ['giftOffer', (a) => keep(a, 'accept')],
-  jester_draw: ['jesterDraw', (a) => keep(a, 'source')],
+  reverse_form: ['reverse', (a) => keep(a, 'reverse')],
+  take_foresight: ['foresight', (a) => keep(a, 'card')],
+  join_war_horn: ['warHorn', (a) => keep(a, 'card')],
   assassin: ['assassin', (a) => keep(a, 'target')],
 };
 
@@ -989,7 +996,7 @@ export class RoomMcp {
       type = open.some((p) => p.type === 'discard') ? 'discard' : 'turn';
       const [card] = args.cards;
       const inFrenzy = type === 'turn' && this.game && this.game.s.turn.frenzy && this.game.s.turn.frenzy.includes(card);
-      build = (a) => (type === 'discard' ? keep(a, 'cards', 'toDeck') : { type: inFrenzy ? 'frenzyDiscard' : 'discardHarm', card });
+      build = (a) => (type === 'discard' ? keep(a, 'cards') : { type: inFrenzy ? 'frenzyDiscard' : 'discardHarm', card });
       if (type === 'turn' && args.cards.length !== 1 && open.length) return fail('On your turn, discard one card at a time.', { validOptions: this.valid(seat) });
     }
     const pr = open.find((p) => p.type === type);
@@ -1057,7 +1064,7 @@ export class RoomMcp {
       case 'respond_prompt': {
         // The engine reads a missing key here as a pass, so a typo would silently waste the decision.
         const pr = this.open(seat).find((x) => x.id === args.id);
-        const need = pr && { block: 'card', assassin: 'target' }[pr.type];
+        const need = pr && { block: 'card', warHorn: 'card', assassin: 'target' }[pr.type];
         if (need && !Object.hasOwn(args.resp, need)) return fail(`resp needs "${need}" (null to pass).`, { validOptions: this.valid(seat, args.id) });
         return this.act(seat, args.id, (g) => g.respond(seat, args.id, args.resp));
       }

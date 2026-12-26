@@ -32,7 +32,7 @@ const fmtTime = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `$
 const ui = {
   code: null, ws: null, connected: false, seat: null, token: null, room: null, view: null,
   log: [], chat: [], notes: [], rulebook: null, offset: 0,
-  sel: null, form: {}, err: null, pick: new Set(), toDeck: false,
+  sel: null, form: {}, err: null, pick: new Set(),
   tab: 'log', logFilter: 'all', chatTo: [], chatView: 'all', unread: {},
   modal: null, editingRules: false, shellBuilt: false, retry: 0,
   mtab: null, seenPrompt: null, handScroll: 0, panelScroll: 0, // phone layout: open pane, last prompt seen in the Hand pane, scroll positions
@@ -170,7 +170,7 @@ function onMessage(m) {
         for (const c of m.chat) if (c.from !== ui.seat && !(chatOpen() && chatVisible(c))) ui.unread[chatKey(c.rec)] = (ui.unread[chatKey(c.rec)] || 0) + 1;
       }
       const newPrompt = ui.view && ui.view.prompts[0] && ui.view.prompts[0].id;
-      if (newPrompt !== prevPrompt) { ui.err = null; ui.pick = new Set(); ui.toDeck = false; if (ui.view?.prompts[0]?.type !== 'turn') ui.form = {}; }
+      if (newPrompt !== prevPrompt) { ui.err = null; ui.pick = new Set(); if (ui.view?.prompts[0]?.type !== 'turn') ui.form = {}; }
       if (prevPhase !== ui.room.phase) ui.shellBuilt = false;
       // keep selection only if the card is still in hand
       if (ui.sel && ui.sel.card && !(ui.view && ui.view.hand.some((c) => c.id === ui.sel.card))) { ui.sel = null; ui.form = {}; }
@@ -590,7 +590,7 @@ function appendChat(entries) {
 }
 
 // ---------------------------------------------------------------- table
-const WAIT_LABEL = { giftOffer: 'is deciding whether to accept a gift', tax: 'is choosing a card to give (Tax)', turn: 'is taking their turn', block: 'is deciding whether to block', guess: 'is naming a role', offer: 'is considering an alliance', forgedWill: 'Forged Will window', discard: 'is discarding down to their limit', jesterDraw: 'is choosing where to draw from', assassin: 'is choosing an Assassin target' };
+const WAIT_LABEL = { giftOffer: 'is deciding whether to accept a gift', tax: 'is choosing a card to give (Tax)', turn: 'is taking their turn', block: 'is deciding whether to block', guess: 'is naming a role', offer: 'is considering an alliance', forgedWill: 'Forged Will window', discard: 'is discarding down to their limit', reverse: 'is choosing whether to enter Reverse Form', foresight: 'is taking a card with Foresight', warHorn: 'is deciding whether to join the War Horn', assassin: 'is choosing an Assassin target' };
 
 function seatHTML(i, pos) {
   const v = ui.view;
@@ -603,6 +603,7 @@ function seatHTML(i, pos) {
   for (const a of p.forcedBy) if (a.with !== ui.seat) chips.push(`<span class="chip ally">Allied with ${esc(nameOf(a.with))}</span>`);
   for (const a of p.forcedBy) if (a.forcedBy != null && a.forcedBy !== i) chips.push(`<span class="chip">Forced by ${esc(nameOf(a.forcedBy))}</span>`);
   if (p.banished) chips.push('<span class="chip bad">Banished next turn</span>');
+  if (active && v.turn.reverse) chips.push('<span class="chip know">Reverse Form</span>');
   if (p.fraudCopy) chips.push(`<span class="chip know">Copying ${esc(p.fraudCopy)}</span>`);
   for (const d of p.dodging) chips.push(`<span class="chip ok">Dodging ${esc(nameOf(d))}</span>`);
   if (p.deaths) chips.push(`<span class="chip">Died ${p.deaths}x</span>`);
@@ -656,7 +657,7 @@ function renderTable() {
       <div class="pile"><span class="lbl">THE CROWN</span><div class="crowncard ${crownOut ? 'taken' : ''}" title="${esc(CARDS.crown.text)}">${glyph('crown')}</div><span>${crownOut ? (p0 && p0.crown ? 'In <b>your</b> hand' : 'Taken. Hidden in a hand.') : 'In the center'}</span></div>
       <div class="pile"><span class="lbl">ACTION DECK</span><div class="stack ${v.decks.action ? 'back' : 'empty'}">${v.decks.action || 'Empty'}</div><span>${v.decks.action} cards</span></div>
       <div class="pile"><span class="lbl">DISCARD</span>${topDiscard ? `<button class="btn ghost" id="viewdiscard" type="button" style="padding:0;border:0" aria-label="View the discard pile">${cardHTML(topDiscard, { button: false })}</button>` : '<div class="stack empty">Empty</div>'}<span>${v.decks.discard.length} cards${v.decks.discard.length ? ' (click to view)' : ''}</span></div>
-      <div class="pile"><span class="lbl">ROLE DECK</span><div class="stack ${v.decks.role ? 'roleback' : 'empty'}">${v.decks.role || 'Empty'}</div><span>${v.decks.role ? 'Roles and harm, face down' : 'Crown can be played'}</span></div>
+      <div class="pile"><span class="lbl">ROLE DECK</span><div class="stack ${v.decks.role ? 'roleback' : 'empty'}">${v.decks.role || 'Empty'}</div><span>${v.decks.role ? 'Roles, face down' : 'Crown can be played'}</span></div>
       <div class="fallen">${fallen}</div>
     </div>`;
   const vd = $('#viewdiscard');
@@ -766,6 +767,7 @@ function playerButtons(name, filter, { multi = false } = {}) {
     return `<button type="button" class="btn sm pbtn ${on ? 'sel' : ''}" style="--pc:${pc(p.i)}" data-set="${name}" data-val="${p.i}">${esc(p.name)}${p.i === ui.seat ? ' (you)' : ''}${p.role && p.i !== ui.seat ? ` (${esc(p.role)})` : p.known ? ` (you know: ${esc(p.known)})` : ''}</button>`;
   }).join('') || '<span class="sub">No valid players.</span>';
 }
+const reversed = () => !!(ui.view.turn && ui.view.turn.reverse && ui.view.turn.player === ui.seat);
 const isAlly = (i) => me() && me().allies.includes(i);
 const alive = (i) => !ui.view.players[i].out;
 const enemy = (i) => i !== ui.seat && alive(i) && !isAlly(i);
@@ -847,13 +849,14 @@ function promptPanel(pr, errHtml) {
       const dead = new Set(v.decks.deadRoles.map((d) => d.role));
       const shownBy = {};
       v.players.forEach((q) => { if (q.role && q.i !== pr.target && !q.out) shownBy[q.role] = q.i; });
+      // Every role but the King can be in play more than once, so these are hints and only the King can be ruled out.
       const btns = ROLES.map((r) => {
         let why = '';
         if (r === v.myRole) why = 'your role';
         else if (shownBy[r] != null) why = `revealed by ${nameOf(shownBy[r])}`;
         else if (dead.has(r)) why = 'already fallen';
         const known = t.known === r;
-        return `<button type="button" class="btn ${known ? 'sel' : ''}" data-guess="${r}" ${why ? 'disabled' : ''}>${esc(r)}<small>${why ? esc(why) : known ? 'you know this' : '&nbsp;'}</small></button>`;
+        return `<button type="button" class="btn ${known ? 'sel' : ''}" data-guess="${r}" ${why && r === 'King' ? 'disabled' : ''}>${esc(r)}<small>${why ? esc(why) : known ? 'you know this' : '&nbsp;'}</small></button>`;
       }).join('');
       return `<div class="panel"><h3>Name ${esc(t.name)}'s role ${timerHTML(pr.deadline)}</h3><p class="lead">Your ${fmt(pr.what)} got through. Guess right and ${esc(t.name)} dies.</p>${errHtml}<div class="rolegrid">${btns}</div></div>`;
     }
@@ -885,11 +888,26 @@ function promptPanel(pr, errHtml) {
       return `<div class="panel"><h3>${pr.why === 'gift' ? `The gift put you over your hand limit (${pr.limit})` : pr.why === 'grandPlan' ? `Grand Plan: discard down to ${pr.limit} cards before you draw` : `Discard down to your hand limit (${pr.limit})`} ${timerHTML(pr.deadline)}</h3>
         <p class="lead">Click ${pr.count} card${pr.count === 1 ? '' : 's'} in your hand to discard. Selected ${ui.pick.size} of ${pr.count}.</p>
         <p class="sub">Harm cards cannot be discarded here, so they are greyed out.</p>
-        ${pr.jester ? `<div class="row"><span class="lbl">Jester</span><button type="button" class="btn sm ${ui.toDeck ? '' : 'sel'}" data-todeck="0">Discard pile (face up)</button><button type="button" class="btn sm ${ui.toDeck ? 'sel' : ''}" data-todeck="1">Top of the action deck (face down)</button></div>` : ''}
+        ${reversed() ? '<p class="sub">Reverse Form: these go face down on top of the action deck.</p>' : ''}
         ${errHtml}<div class="row"><button type="button" class="btn primary" id="dodiscard" ${ui.pick.size === pr.count ? '' : 'disabled'}>Discard selected</button></div></div>`;
-    case 'jesterDraw':
-      return `<div class="panel"><h3>Jester draw (${pr.left} left) ${timerHTML(pr.deadline)}</h3><p class="lead">Draw from the action deck, or take the top card of the discard pile?</p>
-        ${errHtml}<div class="row"><button type="button" class="btn primary" data-src="deck">Draw from the deck</button><button type="button" class="btn" data-src="discard">Take ${esc(cardName(pr.top))} from the discard pile</button></div></div>`;
+    case 'reverse':
+      return `<div class="panel"><h3>Jester: enter Reverse Form? ${timerHTML(pr.deadline)}</h3>
+        <p class="lead">It lasts this whole turn. You draw from the discard pile (${pr.discard} card${pr.discard === 1 ? '' : 's'}), and the cards you play or discard go face down on top of the action deck.</p>
+        <p class="sub">${v.decks.discard.length ? `Top of the discard pile: ${v.decks.discard.slice(-5).reverse().map((k) => esc(cardName(k))).join(', ')}.` : 'The discard pile is empty, so you would draw nothing.'} Taking a Poison Cup from it kills you.</p>
+        ${errHtml}<div class="row"><button type="button" class="btn ${pr.discard ? 'primary' : ''}" data-reverse="1">Enter Reverse Form</button><button type="button" class="btn ${pr.discard ? '' : 'primary'}" data-reverse="0">Play a normal turn</button></div></div>`;
+    case 'foresight':
+      return `<div class="panel"><h3>${fmt('[[c:foresight]]')}: take one card ${timerHTML(pr.deadline)}</h3>
+        <p class="lead">Top of the pile first. The rest go back on top in this order.</p>
+        ${errHtml}<div class="row">${pr.cards.map((c, i) => `<button type="button" class="btn" data-take="${c.id}">${i + 1}. Take <span class="tok-c t-${cardType(c.key)}">${esc(cardName(c.key))}</span></button>`).join('')}</div></div>`;
+    case 'warHorn': {
+      const t = `<b style="color:${pc(pr.target)}">${esc(nameOf(pr.target))}</b>`;
+      const opts = v.hand.filter((c) => pr.options.includes(c.id)).map((c) => `<button type="button" class="btn" data-join="${c.id}">Play ${esc(cardName(c.key))}${c.key === 'ravage' ? '<small style="font-weight:500;color:var(--muted)">&nbsp;Reveals your role. All 3 attacks hit this player.</small>' : ''}</button>`).join('');
+      return `<div class="panel"><h3>${from} sounds the ${fmt('[[c:warHorn]]')} against ${t} ${timerHTML(pr.deadline)}</h3>
+        <p class="lead">Play one attack card against ${t} too?</p>
+        ${pr.stagger && pr.options.length ? '<div class="warn">You hold Stagger: attacking will reveal your role.</div>' : ''}
+        ${pr.options.length ? '' : '<p class="sub">You have no attack card to join with. Everyone gets this pause so nobody can read your hand from it.</p>'}
+        ${errHtml}<div class="row">${opts}<button type="button" class="btn ${pr.options.length ? '' : 'primary'}" data-join="">Do not join</button></div></div>`;
+    }
     case 'assassin':
       return `<div class="panel"><h3>The Assassin strikes after your turn ${timerHTML(pr.deadline)}</h3><p class="lead">Pick a player to attack, or let the night pass.</p>
         ${errHtml}<div class="row">${pr.options.map((i) => `<button type="button" class="btn pbtn" style="--pc:${pc(i)}" data-assassin="${i}">Attack ${esc(nameOf(i))}</button>`).join('')}<button type="button" class="btn" data-assassin="">Skip</button></div></div>`;
@@ -904,11 +922,12 @@ function wirePrompt(el, pr) {
   el.querySelectorAll('[data-fw]').forEach((b) => { b.onclick = () => answer({ use: b.dataset.fw === '1' }); });
   el.querySelectorAll('[data-gift]').forEach((b) => { b.onclick = () => answer({ accept: b.dataset.gift === '1' }); });
   el.querySelectorAll('[data-tax]').forEach((b) => { b.onclick = () => answer({ card: b.dataset.tax }); });
-  el.querySelectorAll('[data-src]').forEach((b) => { b.onclick = () => answer({ source: b.dataset.src }); });
+  el.querySelectorAll('[data-reverse]').forEach((b) => { b.onclick = () => answer({ reverse: b.dataset.reverse === '1' }); });
+  el.querySelectorAll('[data-take]').forEach((b) => { b.onclick = () => answer({ card: b.dataset.take }); });
+  el.querySelectorAll('[data-join]').forEach((b) => { b.onclick = () => answer({ card: b.dataset.join || null }); });
   el.querySelectorAll('[data-assassin]').forEach((b) => { b.onclick = () => answer({ target: b.dataset.assassin === '' ? null : +b.dataset.assassin }); });
-  el.querySelectorAll('[data-todeck]').forEach((b) => { b.onclick = () => { ui.toDeck = b.dataset.todeck === '1'; renderPanel(); }; });
   const d = el.querySelector('#dodiscard');
-  if (d) d.onclick = () => answer({ cards: [...ui.pick], toDeck: !!(pr.jester && ui.toDeck) });
+  if (d) d.onclick = () => answer({ cards: [...ui.pick] });
 }
 
 // ---- my turn
@@ -930,7 +949,8 @@ function turnPanel(tpr, errHtml) {
   const abil = L.abilities.map((a) => `<button type="button" class="btn" data-ability="${a.role}" ${a.used ? 'disabled' : ''}>Use ${esc(a.role)} ability${a.used ? ' (used)' : ''}</button>`).join('');
   const passive = [];
   if (p.revealed && p.role === 'Assassin') passive.push('Assassin: you will be offered an attack after your turn ends.');
-  if (p.revealed && p.role === 'Jester') passive.push('Jester: you choose where to draw from and where to discard at the end of your turn.');
+  if (reversed()) passive.push('Reverse Form: you draw from the discard pile, and your cards go on top of the action deck.');
+  else if (p.revealed && p.role === 'Jester') passive.push('Jester: you choose whether to enter Reverse Form at the start of each turn.');
   if (v.rebelDraw) passive.push('Rebel: you will draw up to a full hand at the end of this turn.');
   return `<div class="panel">${head}
     <p class="sub">Click a card in your hand to play it. You can also reveal your role, use abilities${p.allies.length ? ', trade with allies' : ''} and then end your turn.</p>
@@ -958,7 +978,7 @@ function abilityForm(role) {
     case 'Rebel':
       return `<p class="lead">Rebel: draw up to a full hand at the end of this turn.</p><div class="row"><button type="button" class="btn primary" id="doability">Use Rebel</button>${back}</div>`;
     case 'Fraud':
-      return `<p class="lead">Fraud: copy a revealed role's ability until the start of your next turn</p>
+      return `<p class="lead">Fraud: copy a revealed role's ability until the start of your next turn</p>${ui.form.copy === 'Jester' ? '<p class="sub">Copying the Jester puts you in Reverse Form for the rest of this turn.</p>' : ''}
         <div class="row"><span class="lbl">Copy</span>${v.legal.fraudOptions.length ? v.legal.fraudOptions.map((r) => `<button type="button" class="btn sm ${ui.form.copy === r ? 'sel' : ''}" data-set="copy" data-val="${r}">${esc(r)}</button>`).join('') : '<span class="sub">No other living player has revealed a role you can copy.</span>'}</div>
         <div class="row"><button type="button" class="btn primary" id="doability">Copy</button>${back}</div>`;
     case 'Diplomat':
@@ -992,7 +1012,7 @@ function cardForm(c) {
   const bladeRow = (extra = '') => (blades.length ? `<div class="row"><span class="lbl">Poison Blade</span><button type="button" class="btn sm ${ui.form.blade ? '' : 'sel'}" data-set="blade" data-val="">No blade</button><button type="button" class="btn sm ${ui.form.blade ? 'sel' : ''}" data-set="blade" data-val="${blades[0].id}">Add Poison Blade (kills without a guess)</button>${extra}</div>` : '');
   const frenzyDiscard = L.frenzy.includes(c.id) && hint === 'No legal play right now.' ? '<button type="button" class="btn danger" id="frenzydiscard">Discard it (no legal play)</button>' : '';
   if (def.type === 'defense' || key === 'forgedWill') return `${intro}<p class="sub">${key === 'forgedWill' ? 'Forged Will is played automatically from a prompt when someone dies.' : 'Defense cards are offered to you automatically when something is aimed at you.'}</p><div class="row">${frenzyDiscard}${back}</div>`;
-  if (key === 'poisonBlade') return `${intro}<p class="sub">Select an attack card (${isMarket() ? 'Strike or Ravage' : 'Strike, Alliance Attack or Ravage'}) and add the blade there.</p><div class="row">${frenzyDiscard}${back}</div>`;
+  if (key === 'poisonBlade') return `${intro}<p class="sub">Select an attack card (${isMarket() ? 'Strike, War Horn or Ravage' : 'Strike, War Horn, Alliance Attack or Ravage'}) and add the blade there.</p><div class="row">${frenzyDiscard}${back}</div>`;
   if (def.type === 'harm') {
     if (key === 'plague') {
       if (p.revealed) return `${intro}<div class="row"><button type="button" class="btn primary" id="plague-discard">Discard Plague</button>${back}</div>`;
@@ -1009,7 +1029,7 @@ function cardForm(c) {
   const notarget = hint === 'No legal play right now.' ? `<div class="warn">No legal play right now.</div>` : '';
   let body = '';
   switch (key) {
-    case 'strike': case 'allianceAttack':
+    case 'strike': case 'allianceAttack': case 'warHorn':
       body = `<div class="row"><span class="lbl">Target</span>${playerButtons('target', enemy)}</div>${bladeRow()}`;
       break;
     case 'ravage':

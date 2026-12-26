@@ -11,7 +11,10 @@ const C = (k) => `[[c:${k}]]`;
 const R = (r) => `[[r:${r}]]`;
 // After Grand Plan, the hand size to discard down to before the end-of-turn draw.
 const PLAN_LIMIT = 3;
-const ATTACKS = ['strike', 'allianceAttack', 'ravage'];
+// Role cards added to the role deck on top of the usual ones, so that it lasts without the harm cards in it.
+const EXTRA_ROLES = 3;
+const ATTACKS = ['strike', 'allianceAttack', 'ravage', 'warHorn'];
+const JOIN_ATTACKS = ['strike', 'allianceAttack', 'ravage']; // what can answer a War Horn
 const PAUSED = 'The game is paused. Wait for the host to resume it.';
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -33,8 +36,8 @@ export class Game {
       state.crown = { id: 'cr', center: h == null };
       if (h != null && state.players[h]) state.players[h].hand.push('cr');
     }
-    // Intercept and Betray were retired: drop any copies from older saves.
-    const gone = Object.keys(state.cards).filter((id) => ['intercept', 'betray'].includes(state.cards[id]));
+    // Intercept, Betray and Ambush were retired: drop any copies from older saves.
+    const gone = Object.keys(state.cards).filter((id) => ['intercept', 'betray', 'ambush'].includes(state.cards[id]));
     if (gone.length) {
       const keep = (arr) => arr.filter((id) => !gone.includes(id));
       for (const pl of state.players) pl.hand = keep(pl.hand);
@@ -62,16 +65,12 @@ export class Game {
     const grow = (list) => (n > 4 ? [...list, ...this.shuffle(list).slice(0, Math.round(((n - 4) * list.length) / 4))] : list);
     const others = this.shuffle(grow(ROLES.filter((r) => r !== 'King')));
     const dealt = this.shuffle(['King', ...others.slice(0, n - 1)]);
-    const rest = others.slice(n - 1);
+    const rest = [...others.slice(n - 1), ...this.shuffle(ROLES.filter((r) => r !== 'King')).slice(0, EXTRA_ROLES)];
     s.cards[s.crown.id] = 'crown';
     let k = 1;
     const actionIds = [];
-    const harmIds = [];
-    const actionKeys = [];
-    for (const key of ACTION_KEYS.filter((k) => inMode(k, s.mode))) for (let c = 0; c < CARDS[key].count; c++) actionKeys.push(key);
-    for (const key of actionKeys) { const id = 'c' + k++; s.cards[id] = key; actionIds.push(id); }
-    for (const key of HARM_KEYS.filter((k) => inMode(k, s.mode))) for (let c = 0; c < CARDS[key].count; c++) { const id = 'c' + k++; s.cards[id] = key; harmIds.push(id); }
-    s.roleDeck = this.shuffle([...rest.map((role) => ({ role })), ...harmIds.map((harm) => ({ harm }))]);
+    for (const key of [...ACTION_KEYS, ...HARM_KEYS].filter((k) => inMode(k, s.mode))) for (let c = 0; c < CARDS[key].count; c++) { const id = 'c' + k++; s.cards[id] = key; actionIds.push(id); }
+    s.roleDeck = this.shuffle(rest.map((role) => ({ role })));
     s.actionDeck = this.shuffle(actionIds);
     s.players = names.map((name, i) => ({
       name, role: dealt[i], revealed: false, hand: [], out: false, banished: false, used: [], rebelDraw: false,
@@ -144,12 +143,15 @@ export class Game {
     const pl = this.pl(p);
     pl.hand = pl.hand.filter((id) => !ids.includes(id));
   }
-  toDiscard(ids) {
+  // Reverse Form: for this turn the Jester draws from the discard pile, and their own cards go on top of the action deck.
+  reversed(p) { const { turn } = this.s; return !!(turn && turn.reverse && turn.player === p); }
+  // by: whose played or discarded cards these are.
+  toDiscard(ids, by = null) {
     for (const id of ids) {
       this.s.limbo = this.s.limbo.filter((x) => x !== id);
       // The Crown is never discarded. Anything that would discard it sends it back to the center.
       if (this.isCrown(id)) { this.crownToCenter(); continue; }
-      this.s.discard.push(id);
+      (this.reversed(by) ? this.s.actionDeck : this.s.discard).push(id);
     }
   }
   crownToCenter() {
@@ -158,6 +160,8 @@ export class Game {
     s.limbo = s.limbo.filter((x) => x !== s.crown.id);
     if (!s.crown.center) { s.crown.center = true; this.log(`The ${C('crown')} returns to the center.`, { kind: 'crown' }); }
   }
+  // Discards as the table sees them: in Reverse Form they go face down.
+  dropList(p, ids) { return this.reversed(p) ? `${ids.length} card${ids.length === 1 ? '' : 's'} face down` : this.cardList(ids); }
   cardList(ids) { return ids.map((id) => C(this.key(id))).join(', '); }
   changed() { this.onChange(); }
 
@@ -240,10 +244,11 @@ export class Game {
         if (!Array.isArray(r.cards) || new Set(r.cards).size !== r.cards.length) return 'Pick cards to discard.';
         if (r.cards.length !== pr.count) return `Pick exactly ${pr.count} card${pr.count > 1 ? 's' : ''}.`;
         if (!r.cards.every((id) => pr.options.includes(id))) return 'You cannot discard that card.';
-        if (r.toDeck && !pr.jester) return 'Only a revealed Jester can discard onto the deck.';
         return null;
       }
-      case 'jesterDraw': return r.source === 'deck' || (r.source === 'discard' && this.s.discard.length) ? null : 'Pick deck or discard pile.';
+      case 'reverse': return typeof r.reverse === 'boolean' ? null : 'Enter Reverse Form or not?';
+      case 'foresight': return pr.options.includes(r.card) ? null : 'Take one of the cards you looked at.';
+      case 'warHorn': return r.card == null || pr.options.includes(r.card) ? null : 'Join with an attack card from your hand, or pass.';
       case 'assassin': return r.target == null || pr.options.includes(r.target) ? null : 'Pick a valid target.';
       case 'giftOffer': return typeof r.accept === 'boolean' ? null : 'Accept or reject the gift.';
       case 'tax': return pr.options.includes(r.card) ? null : 'Pick a card from your hand to give.';
@@ -300,6 +305,12 @@ export class Game {
         s.turn.stage = 'done';
         return;
       }
+      s.turn.stage = this.hasAbility(p, 'Jester') ? 'reverse' : 'main';
+    }
+    if (s.turn.stage === 'reverse') {
+      this.onStable(this.snapshot());
+      const r = await this.ask(p, { type: 'reverse', discard: s.discard.length }, { reverse: false });
+      if (r.reverse) this.enterReverse(p); else this.log(`${P(p)} (${R('Jester')}) plays this turn normally.`, { kind: 'ability' });
       s.turn.stage = 'main';
     }
     if (s.turn.stage === 'main') {
@@ -314,7 +325,7 @@ export class Game {
         if (s.turn.activeDied) { this.log(`${P(p)} died during their turn, so it skips to the end-of-turn draw.`); break; }
         if (s.turn.stiffArmed) {
           const left = (s.turn.frenzy || []).filter((id) => pl.hand.includes(id));
-          if (left.length) { this.removeFromHand(p, left); this.toDiscard(left); this.log(`${P(p)}'s unplayed Frenzy cards are discarded: ${this.cardList(left)}.`); }
+          if (left.length) { this.removeFromHand(p, left); this.toDiscard(left, p); this.log(`${P(p)}'s unplayed Frenzy cards are discarded: ${this.dropList(p, left)}.`); }
           s.turn.frenzy = null;
           break;
         }
@@ -325,6 +336,11 @@ export class Game {
       await this.endOfTurn(p);
       s.turn.stage = 'done';
     }
+  }
+
+  enterReverse(p) {
+    this.s.turn.reverse = true;
+    this.log(`${P(p)} (${R('Jester')}) enters Reverse Form for this turn: they draw from the discard pile, and their cards go on top of the action deck.`, { kind: 'ability' });
   }
 
   obligations(p) {
@@ -344,18 +360,18 @@ export class Game {
     const pl = this.pl(p);
     if (s.turn.frenzy && s.turn.frenzy.length) {
       const ids = s.turn.frenzy.filter((id) => pl.hand.includes(id));
-      this.removeFromHand(p, ids); this.toDiscard(ids);
-      this.log(`${P(p)}'s unplayed Frenzy cards are discarded: ${this.cardList(ids)}.`);
+      this.removeFromHand(p, ids); this.toDiscard(ids, p);
+      this.log(`${P(p)}'s unplayed Frenzy cards are discarded: ${this.dropList(p, ids)}.`);
       s.turn.frenzy = null;
     }
     if (!this.purity(p) && this.has(p, 'frenzy')) {
       const all = this.noCrown(pl.hand);
-      this.removeFromHand(p, all); this.toDiscard(all);
-      this.log(`${P(p)} never played Frenzy. Their whole hand is discarded: ${this.cardList(all)}.`);
+      this.removeFromHand(p, all); this.toDiscard(all, p);
+      this.log(`${P(p)} never played Frenzy. Their whole hand is discarded: ${this.dropList(p, all)}.`);
     }
     if (!this.purity(p) && this.has(p, 'plague')) {
-      if (pl.revealed) { const id = this.has(p, 'plague'); this.removeFromHand(p, [id]); this.toDiscard([id]); this.log(`${P(p)} discards ${C('plague')}.`); }
-      else { const all = this.noCrown(pl.hand); this.removeFromHand(p, all); this.toDiscard(all); this.log(`${P(p)} never resolved Plague and discards their whole hand: ${this.cardList(all)}.`); }
+      if (pl.revealed) { const id = this.has(p, 'plague'); this.removeFromHand(p, [id]); this.toDiscard([id], p); this.log(`${P(p)} discards ${C('plague')}.`); }
+      else { const all = this.noCrown(pl.hand); this.removeFromHand(p, all); this.toDiscard(all, p); this.log(`${P(p)} never resolved Plague and discards their whole hand: ${this.dropList(p, all)}.`); }
     }
   }
 
@@ -459,7 +475,7 @@ export class Game {
     }
     const T = (t) => this.canTarget(p, t);
     switch (key) {
-      case 'strike': case 'allianceAttack': case 'banish': case 'shatter':
+      case 'strike': case 'allianceAttack': case 'warHorn': case 'banish': case 'shatter':
         return T(a.target) ? null : 'Pick a non-allied player.';
       case 'spy': case 'expose':
         // Left out, the mode is what the card did before there was a choice: a private Spy, a public Expose.
@@ -500,7 +516,7 @@ export class Game {
       case 'steal':
         if (!T(a.target) || !this.pl(a.target).hand.length) return 'Pick a non-allied player who has cards.';
         return CARDS[a.name] ? null : 'Name a card.';
-      case 'foresight': case 'strategize': case 'ambush': case 'grandPlan': case 'purity': case 'frenzy': return null;
+      case 'foresight': case 'strategize': case 'grandPlan': case 'purity': case 'frenzy': return null;
       default: return 'That card cannot be played.';
     }
   }
@@ -509,7 +525,7 @@ export class Game {
     const key = this.key(id);
     const tg = this.living().filter((t) => this.canTarget(p, t));
     switch (key) {
-      case 'strike': case 'allianceAttack': case 'banish': case 'spy': case 'shatter': case 'ravage': case 'misdirect': return tg.length > 0;
+      case 'strike': case 'allianceAttack': case 'warHorn': case 'banish': case 'spy': case 'shatter': case 'ravage': case 'misdirect': return tg.length > 0;
       case 'tax': return this.taxPayers(p).length > 0;
       case 'expose': return tg.some((t) => !this.pl(t).revealed);
       case 'pact': case 'trustAlliance': return tg.length > 0 || this.allies(p).some((a) => this.canEnd(p, a));
@@ -521,7 +537,7 @@ export class Game {
         return pool.some((x) => x !== id && this.pl(p).hand.includes(x) && ATTACKS.includes(this.key(x)) && this.playableAtAll(p, x));
       }
       case 'forgedWill': return false;
-      case 'usurp': case 'foresight': case 'strategize': case 'ambush': case 'grandPlan': case 'purity': return true;
+      case 'usurp': case 'foresight': case 'strategize': case 'grandPlan': case 'purity': return true;
       default: return false;
     }
   }
@@ -544,16 +560,16 @@ export class Game {
         return;
       }
       case 'discardHarm': {
-        this.removeFromHand(p, [a.card]); this.toDiscard([a.card]);
+        this.removeFromHand(p, [a.card]); this.toDiscard([a.card], p);
         this.log(`${P(p)} discards ${C(this.key(a.card))}${this.purity(p) ? ' (Purity)' : ''}.`, { kind: 'harm' });
         return;
       }
       case 'plague': {
         const id = this.has(p, 'plague');
-        if (a.mode === 'discard') { this.removeFromHand(p, [id]); this.toDiscard([id]); this.log(`${P(p)}'s role is already revealed, so ${C('plague')} is discarded.`, { kind: 'harm' }); return; }
+        if (a.mode === 'discard') { this.removeFromHand(p, [id]); this.toDiscard([id], p); this.log(`${P(p)}'s role is already revealed, so ${C('plague')} is discarded.`, { kind: 'harm' }); return; }
         if (a.mode === 'discardHand') {
-          const all = this.noCrown(pl.hand); this.removeFromHand(p, all); this.toDiscard(all);
-          this.log(`${P(p)} resolves ${C('plague')} by discarding their whole hand: ${this.cardList(all)}.`, { kind: 'harm' });
+          const all = this.noCrown(pl.hand); this.removeFromHand(p, all); this.toDiscard(all, p);
+          this.log(`${P(p)} resolves ${C('plague')} by discarding their whole hand: ${this.dropList(p, all)}.`, { kind: 'harm' });
           return;
         }
         this.reveal(p, 'to pass on Plague');
@@ -567,7 +583,7 @@ export class Game {
         return this.win([p], `${P(p)} claims the Crown and wins.`);
       }
       case 'frenzyDiscard': {
-        this.removeFromHand(p, [a.card]); this.toDiscard([a.card]);
+        this.removeFromHand(p, [a.card]); this.toDiscard([a.card], p);
         s.turn.frenzy = s.turn.frenzy.filter((x) => x !== a.card);
         this.log(`${P(p)} has no legal play for ${C(this.key(a.card))} and discards it (Frenzy).`, { kind: 'harm' });
         return;
@@ -601,6 +617,7 @@ export class Game {
       case 'Fraud':
         pl.fraudCopy = a.copy;
         this.log(`${P(p)} (${R('Fraud')}) copies the ${R(a.copy)} ability until the start of their next turn.`, { kind: 'ability' });
+        if (a.copy === 'Jester') this.enterReverse(p); // copying it is the choice
         return;
       case 'Diplomat':
         this.log(`${P(p)} uses the ${R('Diplomat')} ability${a.mode === 'end' ? ' to end an alliance' : ''}.`, { kind: 'ability' });
@@ -661,6 +678,22 @@ export class Game {
             await this.attack(p, t, { cards: used, blade: a.blade != null && i === a.bladeIndex, label: `${C('ravage')} (${i + 1} of 3)` });
           }
           break;
+        case 'warHorn': {
+          const t = a.target; const T = this.pl(t); const tl = T.lives;
+          this.log(`${P(p)} sounds the ${C('warHorn')}${blade} against ${P(t)}.`, { kind: 'attack' });
+          await this.attack(p, t, { cards: used, blade: a.blade != null, label: C('warHorn') });
+          // Then the others, one at a time in turn order. The target's death ends it.
+          for (let k = 1; k < s.n; k++) {
+            if (!ok() || T.lives !== tl || T.out) break;
+            const x = (p + k) % s.n;
+            if (!this.alive(x) || !this.canTarget(x, t)) continue;
+            const options = this.pl(x).hand.filter((c) => JOIN_ATTACKS.includes(this.key(c)));
+            const r = await this.ask(x, { type: 'warHorn', from: p, target: t, options, stagger: this.staggered(x) && !this.pl(x).revealed }, { card: null });
+            if (r.card == null) this.log(`${P(x)} does not join the ${C('warHorn')}.`, { kind: 'info' });
+            else await this.joinAttack(x, t, r.card);
+          }
+          break;
+        }
         case 'misdirect': {
           const x = a.a; const y = a.b;
           this.log(`${P(p)} plays ${C('misdirect')}: ${P(x)} and ${P(y)} will swap hands.`, { kind: 'skill' });
@@ -711,17 +744,27 @@ export class Game {
           break;
         }
         case 'foresight': {
-          if (!s.actionDeck.length) this.reshuffle();
-          const top = s.actionDeck.slice(-5).reverse();
-          this.log(`${P(p)} plays ${C('foresight')} and looks at the top ${top.length} cards of the action deck.`, { kind: 'skill' });
-          this.log(`Top of the action deck (next draw first): ${top.length ? this.cardList(top) : 'empty'}.`, { vis: [p], kind: 'private' });
+          const back = this.reversed(p);
+          if (!back && !s.actionDeck.length) this.reshuffle();
+          const pile = back ? s.discard : s.actionDeck;
+          const top = pile.slice(-5).reverse();
+          const where = back ? 'the discard pile' : 'the action deck';
+          this.log(`${P(p)} plays ${C('foresight')} and looks at the top ${top.length} card${top.length === 1 ? '' : 's'} of ${where}.`, { kind: 'skill' });
+          if (!top.length) break;
+          this.log(`Top of ${where} (next draw first): ${this.cardList(top)}.`, { vis: [p], kind: 'private' });
+          const { card } = await this.ask(p, { type: 'foresight', options: top, cards: top.map((x) => ({ id: x, key: this.key(x) })) }, { card: top[0] });
+          pile.splice(pile.indexOf(card), 1);
+          pl.hand.push(card);
+          this.log(`${P(p)} takes one of them and puts the rest back on top.`, { kind: 'skill' });
+          this.log(`You took ${C(this.key(card))}.`, { vis: [p], kind: 'private' });
+          if (back) await this.poisonCheck(p, [card], { from: null });
           break;
         }
         case 'strategize': {
           const all = this.noCrown(pl.hand);
-          this.removeFromHand(p, all); this.toDiscard(all);
-          this.log(`${P(p)} plays ${C('strategize')} and discards their hand${all.length ? `: ${this.cardList(all)}` : ''}.`, { kind: 'skill' });
-          this.drawCards(p, Math.max(0, this.limit(p) - this.handSize(p)));
+          this.removeFromHand(p, all); this.toDiscard(all, p);
+          this.log(`${P(p)} plays ${C('strategize')} and discards their hand${all.length ? `: ${this.dropList(p, all)}` : ''}.`, { kind: 'skill' });
+          await this.drawCards(p, Math.max(0, this.limit(p) - this.handSize(p)));
           break;
         }
         case 'pact': case 'trustAlliance':
@@ -752,7 +795,7 @@ export class Game {
         case 'usurp': {
           if (a.mode === 'draw') {
             this.log(`${P(p)} plays ${C('usurp')} to draw two cards.`, { kind: 'skill' });
-            this.drawCards(p, 2);
+            await this.drawCards(p, 2);
             break;
           }
           this.log(`${P(p)} plays ${C('usurp')} to seize the ${C('crown')}.`, { kind: 'crown' });
@@ -768,23 +811,6 @@ export class Game {
           if (b.blocked || !ok() || !this.hasCrown(h)) break;
           this.removeFromHand(h, [s.crown.id]); pl.hand.push(s.crown.id);
           this.log(`${P(p)} takes the ${C('crown')} from ${P(h)}.`, { kind: 'crown' });
-          break;
-        }
-        case 'ambush': {
-          const targets = this.living().filter((t) => this.canTarget(p, t) && this.noCrown(this.pl(t).hand).length);
-          this.log(`${P(p)} plays ${C('ambush')}${targets.length ? ` against ${targets.map(P).join(', ')}` : ', but nobody can be ambushed'}.`, { kind: 'skill' });
-          for (const t of targets) {
-            if (!ok()) break;
-            if (!this.alive(t)) continue;
-            const b = await this.blockWindow(p, t, { label: C('ambush'), cards: used });
-            if (b.blocked || !ok()) continue;
-            const T = this.pl(t);
-            const pool = this.noCrown(T.hand);
-            if (!pool.length) continue;
-            const pick = pool[Math.floor(this.rand() * pool.length)];
-            this.removeFromHand(t, [pick]); this.toDiscard([pick]);
-            this.log(`Ambush strips ${C(this.key(pick))} from ${P(t)}.`, { kind: 'skill' });
-          }
           break;
         }
         case 'steal': {
@@ -842,24 +868,24 @@ export class Game {
         case 'grandPlan':
           this.log(`${P(p)} plays ${C('grandPlan')} to draw five cards. They must discard down to ${PLAN_LIMIT} before their end-of-turn draw.`, { kind: 'skill' });
           s.turn.grandPlan = true;
-          this.drawCards(p, 5);
+          await this.drawCards(p, 5);
           break;
         case 'purity':
           this.log(`${P(p)} plays ${C('purity')} to draw two cards.`, { kind: 'skill' });
-          this.toDiscard([id]);
-          this.drawCards(p, 2);
+          this.toDiscard([id], p);
+          await this.drawCards(p, 2);
           break;
         case 'frenzy': {
           const ds = pl.hand.filter((x) => ['defense', 'harm'].includes(CARDS[this.key(x)].type));
-          this.removeFromHand(p, ds); this.toDiscard(ds);
+          this.removeFromHand(p, ds); this.toDiscard(ds, p);
           s.turn.frenzy = pl.hand.filter((x) => ['attack', 'skill'].includes(CARDS[this.key(x)].type));
-          this.log(`${P(p)} plays ${C('frenzy')}: discards ${ds.length ? this.cardList(ds) : 'no other defense or harm cards'} and must now play every attack and skill card in hand (${s.turn.frenzy.length}).`, { kind: 'harm' });
+          this.log(`${P(p)} plays ${C('frenzy')}: discards ${ds.length ? this.dropList(p, ds) : 'no other defense or harm cards'} and must now play every attack and skill card in hand (${s.turn.frenzy.length}).`, { kind: 'harm' });
           break;
         }
       }
     } finally {
       const left = used.filter((x) => s.limbo.includes(x));
-      if (left.length) this.toDiscard(left);
+      if (left.length) this.toDiscard(left, p);
     }
   }
 
@@ -899,7 +925,7 @@ export class Game {
     this.log(`${P(p)} gave you: ${this.cardList(cards)}.`, { vis: [to], kind: 'private' });
     if (this.hasAbility(to, 'Diplomat')) {
       this.log(`${P(to)} (${R('Diplomat')}) draws a card for the gift.`, { kind: 'ability' });
-      this.drawCards(to, 1);
+      await this.drawCards(to, 1);
     }
     // A gift that pushes you over your hand limit means discarding now, unless you are the Diplomat.
     if (this.alive(to) && !this.hasAbility(to, 'Diplomat') && this.handSize(to) > this.limit(to)) await this.discardDown(to, 'gift');
@@ -948,7 +974,7 @@ export class Game {
     if (r.card == null || !T.hand.includes(r.card) || T.lives !== life) { this.log(`${P(tgt)} does not block.`, { kind: 'block' }); return { blocked: false }; }
     const key = this.key(r.card);
     if (this.staggered(tgt) && !T.revealed) this.reveal(tgt, 'forced by Stagger');
-    this.removeFromHand(tgt, [r.card]); this.toDiscard([r.card]);
+    this.removeFromHand(tgt, [r.card]); this.toDiscard([r.card], tgt);
     this.log(`${P(tgt)} blocks ${info.label} with ${C(key)}.`, { kind: 'block' });
     if (key === 'dodge') {
       T.dodge[att] = true;
@@ -1000,6 +1026,23 @@ export class Game {
     }
   }
 
+  // War Horn: x plays one attack card out of turn, and every hit of it lands on t.
+  async joinAttack(x, t, id) {
+    const s = this.s; const X = this.pl(x); const T = this.pl(t);
+    const xl = X.lives; const tl = T.lives;
+    const key = this.key(id); const hits = key === 'ravage' ? 3 : 1;
+    if (this.staggered(x) && !X.revealed) this.reveal(x, 'forced by Stagger');
+    if (key === 'ravage') this.reveal(x, 'Ravage');
+    this.removeFromHand(x, [id]); s.limbo.push(id);
+    this.log(`${P(x)} answers the ${C('warHorn')} with ${C(key)} on ${P(t)}.`, { kind: 'attack' });
+    try {
+      for (let i = 0; i < hits; i++) {
+        if (X.lives !== xl || X.out || T.lives !== tl || T.out) break;
+        await this.attack(x, t, { cards: [id], blade: false, label: hits > 1 ? `${C(key)} (${i + 1} of ${hits})` : C(key) });
+      }
+    } finally { if (s.limbo.includes(id)) this.toDiscard([id], x); }
+  }
+
   async tryKill(tgt, killer, cause, { poisonCup = false } = {}) {
     const s = this.s;
     if (!poisonCup && this.knightImmune(tgt)) {
@@ -1040,6 +1083,7 @@ export class Game {
     const V = this.pl(v);
     if (V.out) return;
     const role = V.role;
+    if (s.turn.player === v) s.turn.reverse = false;
     V.lives++;
     this.log(`${P(v)} dies (${cause}). Their role card is turned face up: ${R(role)}.`, { kind: 'death' });
     s.deadRoles.push({ player: v, role, turn: s.turn.n });
@@ -1075,7 +1119,7 @@ export class Game {
       s.limbo = s.limbo.filter((id) => !hand.includes(id));
       if (heir != null) {
         const fw = this.has(heir, 'forgedWill');
-        this.removeFromHand(heir, [fw]); this.toDiscard([fw]);
+        this.removeFromHand(heir, [fw]); this.toDiscard([fw], heir);
         this.log(`${P(heir)} plays ${C('forgedWill')} and takes ${P(v)}'s hand (${hand.length} card${hand.length === 1 ? '' : 's'}).`, { kind: 'skill' });
         this.log(`You inherit: ${this.cardList(hand)}.`, { vis: [heir], kind: 'private' });
       } else {
@@ -1096,7 +1140,7 @@ export class Game {
     V.revealed = false; V.role = null; V.known = {}; V.fraudCopy = null; V.used = []; V.rebelDraw = false; V.banished = false; V.dodge = {};
     s.players.forEach((o) => { delete o.known[v]; delete o.dodge[v]; });
     if (s.turn.player === v) { s.turn.activeDied = true; s.turn.frenzy = null; }
-    // Draw from the role deck
+    // Draw from the role deck. Only games saved by older versions still have harm cards in it.
     while (true) {
       if (!s.roleDeck.length) {
         V.out = true;
@@ -1152,8 +1196,14 @@ export class Game {
     this.log('The action deck ran out. The discard pile is shuffled into a new action deck.', { kind: 'info' });
   }
 
-  drawCards(p, n) {
+  async drawCards(p, n) {
     const s = this.s;
+    if (n > 0 && this.reversed(p)) {
+      const took = s.discard.splice(-n).reverse();
+      this.log(took.length ? `${P(p)} takes ${this.cardList(took)} from the discard pile.` : `The discard pile is empty, so ${P(p)} draws nothing.`, { kind: 'draw' });
+      await this.receive(p, took, { from: null });
+      return;
+    }
     const got = [];
     for (let i = 0; i < n; i++) {
       if (!s.actionDeck.length) this.reshuffle();
@@ -1166,7 +1216,6 @@ export class Game {
       this.log(`${P(p)} draws ${got.length} card${got.length === 1 ? '' : 's'}.`, { kind: 'draw' });
       this.log(`You drew ${this.cardList(got)}.`, { vis: [p], kind: 'private' });
     }
-    return got;
   }
 
   async endOfTurn(p) {
@@ -1178,20 +1227,7 @@ export class Game {
     if (pl.rebelDraw) n = Math.max(n, this.limit(p) - this.handSize(p));
     const why = [this.allies(p).length ? `+${this.allies(p).length} for alliances` : '', pl.rebelDraw ? 'Rebel: up to a full hand' : ''].filter(Boolean).join(', ');
     this.log(`${P(p)} ends their turn.${why ? ` End-of-turn draw: ${n} (${why}).` : ''}`, { kind: 'draw' });
-    if (this.hasAbility(p, 'Jester')) {
-      const life = pl.lives;
-      for (let i = 0; i < n; i++) {
-        if (!this.alive(p)) return;
-        if (pl.lives !== life) break;
-        let src = 'deck';
-        if (s.discard.length) src = (await this.ask(p, { type: 'jesterDraw', top: this.key(s.discard[s.discard.length - 1]), left: n - i }, { source: 'deck' })).source;
-        if (src === 'discard' && s.discard.length) {
-          const id = s.discard.pop();
-          this.log(`${P(p)} (${R('Jester')}) takes ${C(this.key(id))} from the discard pile.`, { kind: 'draw' });
-          await this.receive(p, [id], { from: null });
-        } else this.drawCards(p, 1);
-      }
-    } else this.drawCards(p, n);
+    await this.drawCards(p, n);
     if (!this.alive(p)) return;
     await this.discardDown(p, 'end');
     this.clearDodgesAgainst(p);
@@ -1224,19 +1260,11 @@ export class Game {
       });
       const need = Math.min(over, options.length);
       if (need > 0) {
-        const jester = this.hasAbility(p, 'Jester');
-        const def = { cards: this.shuffle(options).slice(0, need), toDeck: false };
-        const r = await this.ask(p, { type: 'discard', count: need, options, limit: L, jester, why }, def);
+        const r = await this.ask(p, { type: 'discard', count: need, options, limit: L, why }, { cards: this.shuffle(options).slice(0, need) });
         const ids = r.cards.filter((id) => pl.hand.includes(id));
         this.removeFromHand(p, ids);
-        if (r.toDeck && jester) {
-          s.actionDeck.push(...ids);
-          this.log(`${P(p)} (${R('Jester')}) puts ${ids.length} card${ids.length === 1 ? '' : 's'} face down on top of the action deck.`, { kind: 'draw' });
-          this.log(`You put ${this.cardList(ids)} on top of the action deck (last one on top).`, { vis: [p], kind: 'private' });
-        } else {
-          this.toDiscard(ids);
-          this.log(`${P(p)} discards down to ${L}: ${this.cardList(ids)}.`, { kind: 'draw' });
-        }
+        this.toDiscard(ids, p);
+        this.log(`${P(p)} discards down to ${L}: ${this.dropList(p, ids)}.`, { kind: 'draw' });
       }
       if (this.handSize(p) > L) this.log(`${P(p)} is stuck with more than ${L} cards because harm cards and the Crown cannot be discarded.`, { kind: 'harm' });
     }
@@ -1347,7 +1375,7 @@ export class Game {
       rebelDraw: me ? me.rebelDraw : false,
       decks: { action: s.actionDeck.length, role: s.roleDeck.length, discard: s.discard.map((id) => this.key(id)), deadRoles: s.deadRoles },
       crown: { center: s.crown.center, kingDead: s.kingDead },
-      turn: s.turn ? { player: s.turn.player, n: s.turn.n } : null,
+      turn: s.turn ? { player: s.turn.player, n: s.turn.n, reverse: !!s.turn.reverse } : null,
       prompts: myPrompts,
       waiting,
       legal,

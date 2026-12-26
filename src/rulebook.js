@@ -2,14 +2,14 @@
 export const DEFAULT_RULEBOOK = `# CROWN | Rulebook V3
 
 ## Setup
-1. Split the cards into three piles: **role cards**, **harm cards** and the **action deck** (attack, skill and defense cards).
+1. Split the cards into two piles: **role cards** and the **action deck** (attack, skill, defense and harm cards).
 2. Place the **Crown** face up in the center of the table. It belongs to no deck.
 3. Take the **King** out of the role cards and show it to everyone, so everyone knows a King is in play.
 4. Draw more role cards until there is one per player (King included). Shuffle them and deal one face down to each player.
-5. Shuffle the **harm cards** into the rest of the role cards. This is the **role deck**.
-6. Shuffle the action deck and deal **three action cards** to each player. The dealer moves first and play goes clockwise.
+5. Add **three extra role cards** (three different roles, never the King) to the role cards that are left and shuffle them. This is the **role deck**.
+6. Shuffle the action deck, harm cards included, and deal **three action cards** to each player. The dealer moves first and play goes clockwise.
 
-**Players:** 4 to 8. The host sets the number of seats in the lobby. With more than 4 players, add extra copies of the role cards (never a second King), scaling up so that at **8 players there are two of every role except the King**. At 5 to 7 players, add about 2 random extra roles per extra player. The action deck and the harm cards stay the same at every table size. Two players can hold the same role.
+**Players:** 4 to 8. The host sets the number of seats in the lobby. With more than 4 players, add extra copies of the role cards (never a second King), scaling up so that at **8 players there are two of every role except the King**. At 5 to 7 players, add about 2 random extra roles per extra player. The three extra roles for the role deck come on top of that. The action deck stays the same at every table size. Two players can hold the same role, though with 4 players everyone starts with a different one.
 
 **Hidden information:** nobody sees your hand or your role but you. Once your role is revealed it stays face up until that character dies or the game ends. Hand sizes, deck sizes and the discard pile are public.
 
@@ -50,14 +50,14 @@ The Crown sits face up in the center at the start of the game. It belongs to no 
 - **Usurp** takes it once the King is dead, from the center or from whoever is holding it (the holder may block).
 - **Forged Will:** if you die holding the Crown and your own Forged Will, you keep your hand, Crown included. If another player plays Forged Will when you die, they take your hand, Crown included.
 - **If nobody takes the hand with Forged Will, your killer takes the Crown.** If there is no killer, it returns to the center.
-- The Crown cannot be discarded (not by Strategize, Plague, Frenzy, Ambush or the end-of-turn discard). If it puts you over your hand limit, discard other cards instead.
+- The Crown cannot be discarded (not by Strategize, Plague, Frenzy or the end-of-turn discard). If it puts you over your hand limit, discard other cards instead.
 - The Crown **can be given away**: trade it to an ally, hand it over with Forced Favor, or pay a Tax with it. It counts toward your hand limit like any card.
 - Whoever holds the Crown can kill the Knight.
 - Once the role deck is empty, the Crown holder can **play the Crown on their turn to win**.
 - **If the King has not been killed when the role deck runs out, the King wins immediately.** No Crown needed.
 
 ## Death
-When you die, discard your role card face up and discard your whole hand (including harm cards; the Crown goes to your killer instead, see The Crown). Then draw from the role deck: if you draw a harm card, everyone sees it, and it is shuffled into the action deck. Keep drawing until you get a role card. If the role deck runs out first, you are out of the game. Your new role is secret, you start with no cards, and all of your alliances end. If you die during your own turn, your turn skips straight to the end-of-turn draw.
+When you die, discard your role card face up and discard your whole hand (including harm cards; the Crown goes to your killer instead, see The Crown). Then draw a new role from the role deck. If the role deck is empty, you are out of the game. Your new role is secret, you start with no cards, and all of your alliances end. If you die during your own turn, your turn skips straight to the end-of-turn draw.
 
 ## Ending the game
 - The role deck runs out and the King was never killed: **the King wins.**
@@ -77,38 +77,46 @@ Reveal your role to use its ability. Active abilities can be used once per turn.
 - **Knight** (static): Cannot be killed by anyone but the King or the Crown holder (Poison Cup still kills). This works even while hidden: if a correct guess would kill you, you are revealed and survive.
 - **Spymaster** (active): Look at another player's hand or role card.
 - **Fraud** (active): Copy the ability of any revealed role until the start of your next turn.
-- **Jester** (static): When you draw, you may take the top card of the discard pile instead. When you discard, you may put cards face down on top of the action deck instead.
+- **Jester** (active): At the start of your turn, if you are already revealed, choose whether to enter **Reverse Form** for that whole turn. In Reverse Form:
+  - Everything you draw comes from the top of the discard pile, and Foresight looks at the discard pile. If it is empty, you draw nothing.
+  - Every card you play or discard goes face down on top of the action deck. Cards other players use still go to the discard pile.
+  - Taking the Poison Cup from the discard pile kills you.
+  - It ends with your turn, or when you die. A Fraud who copies the Jester enters Reverse Form for the rest of that turn.
 - **Diplomat** (active + static): Once during your turn, offer an alliance or end one of your alliances without a card (a forced alliance can still only be ended by the player who forced it). The Diplomat and all of their allies get +1 hand limit.
 
 ## Harm cards (5)
-Harm cards cannot be blocked and cannot be discarded in the discard step. They only enter play after a death pulls them from the role deck.
+Harm cards cannot be blocked and cannot be discarded in the discard step. They are shuffled into the action deck from the start, so you can be dealt or draw one at any time.
 - **Poison Cup:** If you receive this card any way other than drawing it from the action deck, you die. It cannot be blocked and it kills the Knight.
 - **Stagger:** You cannot play attack or defense cards without revealing your role. Once your role is revealed you may discard Stagger freely.
 - **Load:** You can hold no more than two other cards (hand limit 3).
 - **Plague:** (Must be played during your turn.) Either discard your entire hand, or reveal your role and give Plague to another player. If your role is already revealed, just discard Plague.
 - **Frenzy:** (Must be played during your turn.) Discard all your defense and harm cards (Frenzy included), then play every attack and skill card in your hand. Cards with no legal play are discarded.
 
-**The action deck has 29 cards** in Classic: 5 attack, 19 skill and 5 defense. In Black Market it has 26 (the alliance cards come out and Stiff Arm goes in). It is the same size at every table.
+**The action deck has 34 cards** in Classic: 6 attack, 18 skill, 5 defense and 5 harm. In Black Market it has 32 (the alliance cards come out, Stiff Arm and Mistrust go in). It is the same size at every table.
 
-## Attack cards (5)
+## Attack cards (6)
 - **Strike (x2):** Attack another player.
 - **Poison Blade:** Pair with one attack card. That attack kills without a guess. It can still be blocked, and it cannot kill the Knight.
 - **Alliance Attack:** Attack a player and each of their allies (one attack each).
-- **Ravage:** Reveal your role, then make 3 attacks. You may spread them across several players.
+- **Ravage:** Reveal your role, then make 3 attacks. You may spread them across several players. A Deflect takes the card but does not stop the attacks that are left.
+- **War Horn:** Attack a player. Afterward, in turn order, every other player may play 1 attack card out of turn against that same player.
+  - Every hit lands on that player: all 3 attacks of a Ravage, and an Alliance Attack does not spread to their allies. Poison Blade can be added to your own attack, but not to theirs.
+  - As soon as the target dies, everything stops: no attacks are left over and nobody else can join.
+  - Blocking your attack does not stop the others from joining. A Stiff Arm, or a Counterattack that kills you, does.
+  - Allies of the target cannot join.
 
-## Skill cards (19)
+## Skill cards (18)
 - **Misdirect (x2):** Two players swap hands, or you swap hands with another player.
 - **Banish:** Another player skips their next turn (including their draw).
 - **Expose:** Learn another player's role. Choose when you play it: reveal the role to everyone, or see it privately. Seen privately, it stays hidden from the rest of the table.
 - **Spy:** Look at another player's hand. Choose when you play it: show the hand to everyone, or see it privately.
-- **Foresight:** Look at the top 5 cards of the action deck.
+- **Foresight:** Look at the top 5 cards of the action deck. Take 1 into your hand and put the rest back on top in the same order. This counts as drawing it, so taking the Poison Cup is safe.
 - **Forged Will:** When another player dies, play this to take their hand. If you die holding this card, you keep your hand (Forged Will is used up).
 - **Strategize:** Discard your hand and draw up to a full hand.
 - **Pact:** Offer an alliance to another player, or end one of your alliances.
 - **Forced Favor:** Give a player two cards from your hand and force them into an alliance only you can end. Or end one of your alliances.
 - **Trust Alliance:** Offer an alliance. If accepted, you show each other your roles. Or end one of your alliances.
 - **Usurp:** Steal the Crown (only once the King is dead), or draw two cards.
-- **Ambush:** Take one random card from every other player (allies excepted) and discard it.
 - **Steal (x2):** Name a card and ask a player for it. If they have it, they must give it to you. If not, take a random card from their hand. Cannot be blocked.
 - **Shatter:** Another player discards all their defense cards. Cannot be blocked.
 - **Tax:** Every other player must give you a card of their choice, all at the same time. Each of them may block, which only spares the player who blocked. A Stiff Arm, or a Counterattack that kills you, ends the Tax before anyone pays. Any card will do, the Crown and harm cards included, so a Poison Cup kills you and whoever paid with it is your killer. Allies pay too. Players with no cards pay nothing.
@@ -131,10 +139,10 @@ This is the mode every new room starts in. The host can switch between **Black M
 
 New cards (Black Market only):
 - **Stiff Arm** (defense): Block a player's card and end their turn. If you Stiff Arm something played outside its owner's turn (a Counterattack, the Assassin), it is simply blocked.
-- **Mistrust** (harm, shuffled into the role deck): While you hold it you cannot give cards or be given cards. Steal, Tax, Misdirect, Forged Will and Deflect still work. Purity cancels it.
+- **Mistrust** (harm): While you hold it you cannot give cards or be given cards. Steal, Tax, Misdirect, Forged Will and Deflect still work. Purity cancels it.
 
 ## Table rulings
-- Allies cannot target each other with harmful cards or abilities. Ambush and Alliance Attack skip your own allies.
+- Allies cannot target each other with harmful cards or abilities. Alliance Attack skips your own allies.
 - Harm cards cannot be traded between allies. The Crown can.
 - Hands, private Spy and Expose results, Tax payments, Foresight and Steal's random card are private to the players involved. Everyone sees that the action happened.
 - When anyone dies, every player is given the chance to play Forged Will, so a pause never gives away who holds it.
